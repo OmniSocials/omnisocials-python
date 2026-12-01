@@ -1,0 +1,31 @@
+# Version updates for pip, once a week, for pyproject.toml. Today the only dependency
+# is httpx. Dependabot supports a pyproject.toml that follows PEP 621 (a [project]
+# table), also without a requirements.txt or a lock file.
+# Two groups keep the pull requests few: one pull request for minor and patch updates,
+# and one for major updates.
+# Every pull request waits 7 days after a release (cooldown), the same rule as the
+# website and the Raycast extension.
+# Pull requests go to main, the default branch, so there is no target-branch key.
+# Security fixes still come from Dependabot alerts and security updates.
+# No github-actions entry: this repo has no .github/workflows folder.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    groups:
+      pip-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+      pip-major:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
