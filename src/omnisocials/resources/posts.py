@@ -144,6 +144,10 @@ def _update_body(
     media_fit: Optional[Mapping[str, str]] = None,
     comment_dm_automation: Union[Mapping[str, Any], None, NotGiven] = NOT_GIVEN,
     tags: Union[Sequence[TagRef], None, NotGiven] = NOT_GIVEN,
+    link_url: Union[str, None, NotGiven] = NOT_GIVEN,
+    link_title: Union[str, None, NotGiven] = NOT_GIVEN,
+    link_description: Union[str, None, NotGiven] = NOT_GIVEN,
+    link_thumbnail_url: Union[str, None, NotGiven] = NOT_GIVEN,
 ) -> Dict[str, Any]:
     body = drop_none(
         {
@@ -185,6 +189,16 @@ def _update_body(
     # And for tags: an explicit None (or []) removes every tag of the post.
     if not isinstance(tags, NotGiven):
         body["tags"] = tags
+    # And for the link card: an explicit None (or "") removes the card
+    # (link_url) or that one field of it.
+    for key, value in (
+        ("link_url", link_url),
+        ("link_title", link_title),
+        ("link_description", link_description),
+        ("link_thumbnail_url", link_thumbnail_url),
+    ):
+        if not isinstance(value, NotGiven):
+            body[key] = value
     return body
 
 
@@ -354,6 +368,13 @@ class Posts:
         ``warnings`` list with ``code: "image_fit"`` (``action`` is
         ``cropped``, ``kept`` or ``crop_failed``, with ``platform``,
         ``media_url``, ``ratio``, ``target`` and ``crop_url``).
+
+        A top-level body field the endpoint does not read is no error, but
+        the ``warnings`` list then starts with an ``ignored_fields`` entry
+        whose ``fields`` lists them (e.g. ``["platforms"]``, at most 20, each
+        cut to 64 characters); nothing under them was saved. Channel options
+        go at the top level (``linkedin={"first_comment": ...}``), not under
+        ``platforms``.
 
         ``telegram`` holds the Telegram options (the connected channel or
         group, posted by the OmniSocials bot): ``silent``, ``link_preview``,
@@ -581,6 +602,10 @@ class Posts:
         media_fit: Optional[Mapping[str, str]] = None,
         comment_dm_automation: Union[Mapping[str, Any], None, NotGiven] = NOT_GIVEN,
         tags: Union[Sequence[TagRef], None, NotGiven] = NOT_GIVEN,
+        link_url: Union[str, None, NotGiven] = NOT_GIVEN,
+        link_title: Union[str, None, NotGiven] = NOT_GIVEN,
+        link_description: Union[str, None, NotGiven] = NOT_GIVEN,
+        link_thumbnail_url: Union[str, None, NotGiven] = NOT_GIVEN,
     ) -> Any:
         """``PATCH /posts/{id}`` - update a draft or scheduled post.
 
@@ -596,7 +621,9 @@ class Posts:
         stored images: ``"keep"`` gives the original back, ``"crop"`` crops
         an image that was kept. Like :meth:`create`, the response can carry a
         top-level ``warnings`` list with ``image_fit`` entries when the update
-        changes the images or ``media_fit``.
+        changes the images or ``media_fit``, and an ``ignored_fields`` entry
+        first when the body has top-level fields the update does not read
+        (listed in ``fields``).
 
         Only top-level ``None`` values are dropped from the body, so passing
         e.g. ``x={"thread_parts": None}`` still clears an X thread (reverts
@@ -629,6 +656,17 @@ class Posts:
         post's tags; ``tags=None`` or ``tags=[]`` removes them all, and
         leaving it out keeps them. An update with only ``tags`` works on
         every post, published and failed ones included.
+
+        ``link_url`` (http or https) sets the link card (LinkedIn and
+        Facebook text posts), as on :meth:`create`: the same URL as stored
+        keeps the stored title, description and thumbnail; another URL
+        starts a new card with only this call's link fields; an explicit
+        ``None`` (or ``""``) removes the card, and leaving it out keeps it.
+        ``link_title``, ``link_description`` and ``link_thumbnail_url``: a
+        string sets it, ``None`` (or ``""``) clears it; without ``link_url``
+        they change the stored card (a post without a card answers ``400``).
+        ``link_thumbnail_url`` must be http or https: unlike :meth:`create`,
+        which drops a bad thumbnail, an update answers ``400``.
 
         ``409`` answers, where nothing is changed: ``post_publishing`` while
         the post is publishing (status ``posting``) or a retry publishes one
@@ -670,6 +708,10 @@ class Posts:
             media_fit=media_fit,
             comment_dm_automation=comment_dm_automation,
             tags=tags,
+            link_url=link_url,
+            link_title=link_title,
+            link_description=link_description,
+            link_thumbnail_url=link_thumbnail_url,
         )
         return self._client.request("PATCH", f"/posts/{path_segment(post_id)}", json=body)
 
@@ -950,6 +992,13 @@ class AsyncPosts:
         ``cropped``, ``kept`` or ``crop_failed``, with ``platform``,
         ``media_url``, ``ratio``, ``target`` and ``crop_url``).
 
+        A top-level body field the endpoint does not read is no error, but
+        the ``warnings`` list then starts with an ``ignored_fields`` entry
+        whose ``fields`` lists them (e.g. ``["platforms"]``, at most 20, each
+        cut to 64 characters); nothing under them was saved. Channel options
+        go at the top level (``linkedin={"first_comment": ...}``), not under
+        ``platforms``.
+
         ``telegram`` holds the Telegram options (the connected channel or
         group, posted by the OmniSocials bot): ``silent``, ``link_preview``,
         ``pin``, ``protect_content``, ``spoiler``, ``caption_above_media``
@@ -1178,6 +1227,10 @@ class AsyncPosts:
         media_fit: Optional[Mapping[str, str]] = None,
         comment_dm_automation: Union[Mapping[str, Any], None, NotGiven] = NOT_GIVEN,
         tags: Union[Sequence[TagRef], None, NotGiven] = NOT_GIVEN,
+        link_url: Union[str, None, NotGiven] = NOT_GIVEN,
+        link_title: Union[str, None, NotGiven] = NOT_GIVEN,
+        link_description: Union[str, None, NotGiven] = NOT_GIVEN,
+        link_thumbnail_url: Union[str, None, NotGiven] = NOT_GIVEN,
     ) -> Any:
         """``PATCH /posts/{id}`` - update a draft or scheduled post.
 
@@ -1193,7 +1246,9 @@ class AsyncPosts:
         stored images: ``"keep"`` gives the original back, ``"crop"`` crops
         an image that was kept. Like :meth:`create`, the response can carry a
         top-level ``warnings`` list with ``image_fit`` entries when the update
-        changes the images or ``media_fit``.
+        changes the images or ``media_fit``, and an ``ignored_fields`` entry
+        first when the body has top-level fields the update does not read
+        (listed in ``fields``).
 
         Only top-level ``None`` values are dropped from the body, so passing
         e.g. ``x={"thread_parts": None}`` still clears an X thread. The same
@@ -1225,6 +1280,17 @@ class AsyncPosts:
         post's tags; ``tags=None`` or ``tags=[]`` removes them all, and
         leaving it out keeps them. An update with only ``tags`` works on
         every post, published and failed ones included.
+
+        ``link_url`` (http or https) sets the link card (LinkedIn and
+        Facebook text posts), as on :meth:`create`: the same URL as stored
+        keeps the stored title, description and thumbnail; another URL
+        starts a new card with only this call's link fields; an explicit
+        ``None`` (or ``""``) removes the card, and leaving it out keeps it.
+        ``link_title``, ``link_description`` and ``link_thumbnail_url``: a
+        string sets it, ``None`` (or ``""``) clears it; without ``link_url``
+        they change the stored card (a post without a card answers ``400``).
+        ``link_thumbnail_url`` must be http or https: unlike :meth:`create`,
+        which drops a bad thumbnail, an update answers ``400``.
 
         ``409`` answers, where nothing is changed: ``post_publishing`` while
         the post is publishing (status ``posting``) or a retry publishes one
@@ -1266,6 +1332,10 @@ class AsyncPosts:
             media_fit=media_fit,
             comment_dm_automation=comment_dm_automation,
             tags=tags,
+            link_url=link_url,
+            link_title=link_title,
+            link_description=link_description,
+            link_thumbnail_url=link_thumbnail_url,
         )
         return await self._client.request("PATCH", f"/posts/{path_segment(post_id)}", json=body)
 

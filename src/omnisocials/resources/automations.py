@@ -6,7 +6,7 @@ runs on a Facebook Page instead, and the DM lands in Messenger (a Page has
 no story replies). With ``platform="x"`` it answers a keyword in a DM to the
 X account (``dm`` kind only, no post, no public reply), while X DMs are on
 for the workspace; every X answer ends with "Reply STOP to stop automatic
-messages." and a person who replies STOP gets no automatic DM again. The scopes are opt-in on the API key: ``automations:read`` for list / get / list_events, ``automations:write``
+messages." and a person who replies STOP gets no automatic DM again. The scopes are opt-in on the API key: ``automations:read`` for list / get / list_events / results / event_story, ``automations:write``
 for create / update / delete (and for ``comment_dm_automation`` on posts)."""
 
 from __future__ import annotations
@@ -117,7 +117,12 @@ class Automations:
         "post", "keywords": [...], "match": "word"}``: ``kinds`` one or more
         of ``comment``, ``dm``, ``story_reply``; ``keywords`` up to 20 of 60
         characters, required unless ``match`` is ``any``; ``match`` is
-        ``word``, ``contains`` or ``any``. ``limits`` is ``{"max_sends":
+        ``word``, ``contains`` or ``any``. ``word`` (default) takes the
+        keyword as a whole word, in the forms people write it (capitals,
+        accents, fancy letters, longer letter runs like "guideee", a plural
+        or common ending like "guides"), never part of another word
+        ("linkedin" does not match "link"), no typos; ``contains`` finds it
+        anywhere in the text. ``limits`` is ``{"max_sends":
         500, "stop_at": "2026-12-31T00:00:00Z"}`` (both optional).
         ``status`` is ``active`` (default) or ``paused``. Meta rules, the
         same on Instagram and Facebook: one private reply per comment,
@@ -168,9 +173,35 @@ class Automations:
         follow-up is ``None`` on X) and ``stats["follow_ups_sent"]`` /
         ``stats["follow_ups_skipped"]``.
 
+        Link button (Instagram and Facebook): ``actions["dm"]["button"]`` =
+        ``{"title": "Get the guide", "url": "https://..."}`` puts a link
+        button under the DM (``title`` 1 to 20 characters, ``url`` an
+        ``https://`` address of up to 900; an ``http://`` address is a
+        ``400 validation_error``, and the response carries the parsed
+        address, so a space becomes ``%20``). With a button the DM text
+        holds 640 characters (else 1000). Instagram shows it on every
+        answer; Facebook on a DM answer in Messenger, while a Facebook
+        comment answer carries the address on its own line under the text
+        instead (that one is not counted). The button opens a short link on
+        OmniSocials that counts the tap and forwards to ``url``; it works
+        for 60 days after the DM and while the organisation has a plan, and
+        a link checker never counts. The follow-up's button is counted the
+        same way when its address starts with ``https://`` (an ``http://``
+        one goes out as it is), and a link in the DM text itself is never
+        rewritten or counted. X has no
+        buttons in DMs: a button there is a ``400 dm_button_not_supported``
+        (``None`` is fine). A post's ``comment_dm_automation`` takes no
+        button: set it here or with ``update`` (a later post update keeps a
+        stored one). The response carries ``actions["dm"]["button"]``
+        (``None`` when there is none) and the stats ``linked`` (answers
+        with a counted button), ``clicked`` (first taps), ``follow_up_clicks``
+        (follow-up taps) and ``answered`` (people who wrote back within 7
+        days).
+
         Requires the ``automations:write`` scope (opt-in on the API key).
         Errors: ``400 validation_error``, ``400 follow_gate_instagram_only``,
         ``400 follow_up_not_supported`` (``follow_up`` on with an X
+        automation), ``400 dm_button_not_supported`` (a DM button on an X
         automation), ``400 post_not_instagram``,
         ``400 post_not_facebook``, ``400 post_required``,
         ``404 post_not_found``, ``404 instagram_media_not_found``,
@@ -221,6 +252,8 @@ class Automations:
         ``"follow_up"`` merges the same way (``tap`` key by key,
         ``"button": None`` removes the button, ``None``, ``False`` or
         ``{"enabled": False}`` turns it off and keeps the texts);
+        ``"dm": {"text": ..., "button": None}`` removes the DM's link button
+        and a new ``button`` replaces it (left out, the stored one stays);
         ``limits={"max_sends": None}`` removes that limit. ``status="paused"`` pauses and ``"active"`` resumes;
         another ``post_id`` / ``instagram_media_id`` / ``facebook_post_id``
         moves the automation to that post. The platform cannot change: a
@@ -231,6 +264,7 @@ class Automations:
         change. Requires the
         ``automations:write`` scope. ``400 no_fields`` when nothing is
         passed; ``400 follow_up_not_supported`` for a follow-up switched on
+        on an X automation; ``400 dm_button_not_supported`` for a DM button
         on an X automation.
         """
         body = _automation_body(
@@ -260,6 +294,7 @@ class Automations:
         outcome: Optional[str] = None,
         limit: Optional[int] = None,
         offset: Optional[int] = None,
+        filter: Optional[str] = None,
     ) -> Any:
         """``GET /automations/{id}/events`` - the automation's activity: one
         event per person it answered, skipped or failed on.
@@ -267,16 +302,20 @@ class Automations:
         ``outcome`` filters on ``sent``, ``skipped``, ``failed``,
         ``pending``, ``queued`` (waits for a free slot under the send cap,
         out as soon as there is room), ``opted_out`` (the person replied STOP on
-        X) or ``waiting`` (Follow first: asked to follow, the link goes out
+        X), ``waiting`` (Follow first: asked to follow, the link goes out
         after the follow; or the tap step of a follow-up: the link goes out
-        after the tap); ``limit`` is 1 to 100 (default 25), ``offset``
-        skips.
+        after the tap) or ``not_sent`` (``skipped`` and ``failed`` together:
+        the people who got no DM); ``filter`` is ``clicked`` (people who tapped the
+        DM's link button) or ``answered`` (people who wrote back within 7
+        days of the answer) and combines with ``outcome``; ``limit`` is 1
+        to 100 (default 25), ``offset`` skips.
         Requires the ``automations:read`` scope.
 
         The response is not the plain list envelope: ``{"data": [...],
         "counts": {"sent": 12, "skipped": 3}, "pagination": {...}}``, where
         ``counts`` is the number of events per outcome (an outcome with no
-        events is left out). Each event carries ``kind`` (``comment``,
+        events is left out), plus ``clicked`` and ``answered`` (they overlap
+        the outcomes: do not add them up). Each event carries ``kind`` (``comment``,
         ``dm``, ``story_reply``), ``outcome``, ``reason`` /
         ``reason_label`` (X adds the skip reasons ``dms_closed``,
         ``no_credits``, ``opted_out`` and ``automation_off``; Follow first
@@ -301,12 +340,91 @@ class Automations:
         ``cannot_message`` for a skip, the platform's error text or
         ``interrupted`` (a send that died midway, never sent again) for a
         failure; ``reason_label`` = the skip in plain words, or the error
-        text), ``created_at`` and ``sent_at``.
+        text; ``clicked_at`` = the first tap on its link button), ``linked``
+        (the answer carried a link button that counts taps), ``clicked_at``
+        (the first tap on the DM's link button), ``replied_at`` (when the
+        person wrote back, within 7 days of the answer), ``match``
+        (``{"keyword", "word"}`` when the text matched another form of a
+        keyword, e.g. "LINKS" for "link", else ``None``; ``word`` is
+        ``None`` on a DM or story reply without the ``inbox:read`` scope),
+        ``created_at`` and ``sent_at``.
         """
         return self._client.request(
             "GET",
             f"/automations/{path_segment(automation_id)}/events",
-            query={"outcome": outcome, "limit": limit, "offset": offset},
+            query={"outcome": outcome, "filter": filter, "limit": limit, "offset": offset},
+        )
+
+    def results(
+        self,
+        automation_id: str,
+        *,
+        period: Optional[str] = None,
+        time_zone: Optional[str] = None,
+    ) -> Any:
+        """``GET /automations/{id}/results`` - how one automation did over
+        a period.
+
+        ``period`` is ``7d``, ``30d`` (default) or ``all``; another value
+        is a ``400 validation_error``. ``time_zone`` is an IANA name such
+        as ``Europe/Amsterdam`` (default UTC; an unknown zone falls back to
+        UTC) and sets the days of ``series`` and ``posts``. Requires the
+        ``automations:read`` scope; ``404 not_found`` when the automation
+        is not in the key's workspace.
+
+        Returns ``{"data": {"period", "from", "to", "unit", "time_zone",
+        "steps", "comments", "not_sent", "series", "posts"}}``. ``steps`` counts the
+        events made in the period: ``commented``, ``got_dm``, ``tapped``,
+        ``got_link``, ``followed``, ``linked``, ``clicked``,
+        ``follow_ups``, ``follow_up_clicked``, ``answered``, ``variants``
+        (matched as another form of a keyword) and ``public_replies``.
+        ``comments`` = comments on the automation's posts in the period
+        (``None`` without a comment trigger); ``not_sent`` = ``[{"label",
+        "outcome", "count"}]``, why people got no DM, most first;
+        ``series`` = ``[{"day", "sent", "clicked", "commented",
+        "answered", "not_sent", "tapped", "got_link", "follow_ups"}]``, one
+        count per step for every day of the period (``unit`` ``week`` for
+        ``all``: each entry starts on a Monday); ``posts`` = ``[{"post_id",
+        "day", "platform", "kind", "title", "thumbnail"}]``, the posts that
+        went live through OmniSocials on the automation's channel in the
+        period, oldest first, at most 9 (empty on X and without a comment
+        trigger).
+        """
+        return self._client.request(
+            "GET",
+            f"/automations/{path_segment(automation_id)}/results",
+            query={"period": period, "time_zone": time_zone},
+        )
+
+    def event_story(self, automation_id: str, event_id: str) -> Any:
+        """``GET /automations/{id}/events/{event_id}/story`` - one person's
+        whole story with the automation (the dashboard's person panel).
+
+        Take ``event_id`` from :meth:`list_events` (``filter="clicked"`` or
+        ``"answered"`` lists the people who tapped or wrote back). Requires
+        the ``automations:read`` scope; ``400 validation_error`` when
+        ``event_id`` is not a number, ``404 not_found`` when the automation
+        is not in the key's workspace or the event is not one of its
+        events.
+
+        Returns ``{"data": {"event_id", "event", "kind", "said", "post",
+        "dm", "messages"}}``: ``event`` is the same object as one row of
+        :meth:`list_events`; ``kind`` is ``comment``, ``dm`` or
+        ``story_reply``; ``said`` = what the person commented or wrote;
+        ``post`` = ``{"caption", "thumbnail"}`` of the post the comment is
+        on (``None`` for a DM or story reply); ``dm`` = ``{"text",
+        "button"}``, what the automation sends now; ``messages`` =
+        ``[{"id", "direction", "text", "at", "automation"}]``, the DM
+        conversation with the person from the comment to 8 days later,
+        oldest first, at most 60 (``direction`` ``incoming`` or
+        ``outgoing``; ``automation`` is ``True`` for a message an
+        automation sent). ``messages``, and ``said`` for a ``dm`` or
+        ``story_reply``, are ``None`` unless the key also has the
+        ``inbox:read`` scope.
+        """
+        return self._client.request(
+            "GET",
+            f"/automations/{path_segment(automation_id)}/events/{path_segment(event_id)}/story",
         )
 
 
@@ -379,7 +497,12 @@ class AsyncAutomations:
         "post", "keywords": [...], "match": "word"}``: ``kinds`` one or more
         of ``comment``, ``dm``, ``story_reply``; ``keywords`` up to 20 of 60
         characters, required unless ``match`` is ``any``; ``match`` is
-        ``word``, ``contains`` or ``any``. ``limits`` is ``{"max_sends":
+        ``word``, ``contains`` or ``any``. ``word`` (default) takes the
+        keyword as a whole word, in the forms people write it (capitals,
+        accents, fancy letters, longer letter runs like "guideee", a plural
+        or common ending like "guides"), never part of another word
+        ("linkedin" does not match "link"), no typos; ``contains`` finds it
+        anywhere in the text. ``limits`` is ``{"max_sends":
         500, "stop_at": "2026-12-31T00:00:00Z"}`` (both optional).
         ``status`` is ``active`` (default) or ``paused``. Meta rules, the
         same on Instagram and Facebook: one private reply per comment,
@@ -430,9 +553,35 @@ class AsyncAutomations:
         follow-up is ``None`` on X) and ``stats["follow_ups_sent"]`` /
         ``stats["follow_ups_skipped"]``.
 
+        Link button (Instagram and Facebook): ``actions["dm"]["button"]`` =
+        ``{"title": "Get the guide", "url": "https://..."}`` puts a link
+        button under the DM (``title`` 1 to 20 characters, ``url`` an
+        ``https://`` address of up to 900; an ``http://`` address is a
+        ``400 validation_error``, and the response carries the parsed
+        address, so a space becomes ``%20``). With a button the DM text
+        holds 640 characters (else 1000). Instagram shows it on every
+        answer; Facebook on a DM answer in Messenger, while a Facebook
+        comment answer carries the address on its own line under the text
+        instead (that one is not counted). The button opens a short link on
+        OmniSocials that counts the tap and forwards to ``url``; it works
+        for 60 days after the DM and while the organisation has a plan, and
+        a link checker never counts. The follow-up's button is counted the
+        same way when its address starts with ``https://`` (an ``http://``
+        one goes out as it is), and a link in the DM text itself is never
+        rewritten or counted. X has no
+        buttons in DMs: a button there is a ``400 dm_button_not_supported``
+        (``None`` is fine). A post's ``comment_dm_automation`` takes no
+        button: set it here or with ``update`` (a later post update keeps a
+        stored one). The response carries ``actions["dm"]["button"]``
+        (``None`` when there is none) and the stats ``linked`` (answers
+        with a counted button), ``clicked`` (first taps), ``follow_up_clicks``
+        (follow-up taps) and ``answered`` (people who wrote back within 7
+        days).
+
         Requires the ``automations:write`` scope (opt-in on the API key).
         Errors: ``400 validation_error``, ``400 follow_gate_instagram_only``,
         ``400 follow_up_not_supported`` (``follow_up`` on with an X
+        automation), ``400 dm_button_not_supported`` (a DM button on an X
         automation), ``400 post_not_instagram``,
         ``400 post_not_facebook``, ``400 post_required``,
         ``404 post_not_found``, ``404 instagram_media_not_found``,
@@ -483,6 +632,8 @@ class AsyncAutomations:
         ``"follow_up"`` merges the same way (``tap`` key by key,
         ``"button": None`` removes the button, ``None``, ``False`` or
         ``{"enabled": False}`` turns it off and keeps the texts);
+        ``"dm": {"text": ..., "button": None}`` removes the DM's link button
+        and a new ``button`` replaces it (left out, the stored one stays);
         ``limits={"max_sends": None}`` removes that limit. ``status="paused"`` pauses and ``"active"`` resumes;
         another ``post_id`` / ``instagram_media_id`` / ``facebook_post_id``
         moves the automation to that post. The platform cannot change: a
@@ -493,6 +644,7 @@ class AsyncAutomations:
         change. Requires the
         ``automations:write`` scope. ``400 no_fields`` when nothing is
         passed; ``400 follow_up_not_supported`` for a follow-up switched on
+        on an X automation; ``400 dm_button_not_supported`` for a DM button
         on an X automation.
         """
         body = _automation_body(
@@ -524,6 +676,7 @@ class AsyncAutomations:
         outcome: Optional[str] = None,
         limit: Optional[int] = None,
         offset: Optional[int] = None,
+        filter: Optional[str] = None,
     ) -> Any:
         """``GET /automations/{id}/events`` - the automation's activity: one
         event per person it answered, skipped or failed on.
@@ -531,16 +684,20 @@ class AsyncAutomations:
         ``outcome`` filters on ``sent``, ``skipped``, ``failed``,
         ``pending``, ``queued`` (waits for a free slot under the send cap,
         out as soon as there is room), ``opted_out`` (the person replied STOP on
-        X) or ``waiting`` (Follow first: asked to follow, the link goes out
+        X), ``waiting`` (Follow first: asked to follow, the link goes out
         after the follow; or the tap step of a follow-up: the link goes out
-        after the tap); ``limit`` is 1 to 100 (default 25), ``offset``
-        skips.
+        after the tap) or ``not_sent`` (``skipped`` and ``failed`` together:
+        the people who got no DM); ``filter`` is ``clicked`` (people who tapped the
+        DM's link button) or ``answered`` (people who wrote back within 7
+        days of the answer) and combines with ``outcome``; ``limit`` is 1
+        to 100 (default 25), ``offset`` skips.
         Requires the ``automations:read`` scope.
 
         The response is not the plain list envelope: ``{"data": [...],
         "counts": {"sent": 12, "skipped": 3}, "pagination": {...}}``, where
         ``counts`` is the number of events per outcome (an outcome with no
-        events is left out). Each event carries ``kind`` (``comment``,
+        events is left out), plus ``clicked`` and ``answered`` (they overlap
+        the outcomes: do not add them up). Each event carries ``kind`` (``comment``,
         ``dm``, ``story_reply``), ``outcome``, ``reason`` /
         ``reason_label`` (X adds the skip reasons ``dms_closed``,
         ``no_credits``, ``opted_out`` and ``automation_off``; Follow first
@@ -565,10 +722,89 @@ class AsyncAutomations:
         ``cannot_message`` for a skip, the platform's error text or
         ``interrupted`` (a send that died midway, never sent again) for a
         failure; ``reason_label`` = the skip in plain words, or the error
-        text), ``created_at`` and ``sent_at``.
+        text; ``clicked_at`` = the first tap on its link button), ``linked``
+        (the answer carried a link button that counts taps), ``clicked_at``
+        (the first tap on the DM's link button), ``replied_at`` (when the
+        person wrote back, within 7 days of the answer), ``match``
+        (``{"keyword", "word"}`` when the text matched another form of a
+        keyword, e.g. "LINKS" for "link", else ``None``; ``word`` is
+        ``None`` on a DM or story reply without the ``inbox:read`` scope),
+        ``created_at`` and ``sent_at``.
         """
         return await self._client.request(
             "GET",
             f"/automations/{path_segment(automation_id)}/events",
-            query={"outcome": outcome, "limit": limit, "offset": offset},
+            query={"outcome": outcome, "filter": filter, "limit": limit, "offset": offset},
+        )
+
+    async def results(
+        self,
+        automation_id: str,
+        *,
+        period: Optional[str] = None,
+        time_zone: Optional[str] = None,
+    ) -> Any:
+        """``GET /automations/{id}/results`` - how one automation did over
+        a period.
+
+        ``period`` is ``7d``, ``30d`` (default) or ``all``; another value
+        is a ``400 validation_error``. ``time_zone`` is an IANA name such
+        as ``Europe/Amsterdam`` (default UTC; an unknown zone falls back to
+        UTC) and sets the days of ``series`` and ``posts``. Requires the
+        ``automations:read`` scope; ``404 not_found`` when the automation
+        is not in the key's workspace.
+
+        Returns ``{"data": {"period", "from", "to", "unit", "time_zone",
+        "steps", "comments", "not_sent", "series", "posts"}}``. ``steps`` counts the
+        events made in the period: ``commented``, ``got_dm``, ``tapped``,
+        ``got_link``, ``followed``, ``linked``, ``clicked``,
+        ``follow_ups``, ``follow_up_clicked``, ``answered``, ``variants``
+        (matched as another form of a keyword) and ``public_replies``.
+        ``comments`` = comments on the automation's posts in the period
+        (``None`` without a comment trigger); ``not_sent`` = ``[{"label",
+        "outcome", "count"}]``, why people got no DM, most first;
+        ``series`` = ``[{"day", "sent", "clicked", "commented",
+        "answered", "not_sent", "tapped", "got_link", "follow_ups"}]``, one
+        count per step for every day of the period (``unit`` ``week`` for
+        ``all``: each entry starts on a Monday); ``posts`` = ``[{"post_id",
+        "day", "platform", "kind", "title", "thumbnail"}]``, the posts that
+        went live through OmniSocials on the automation's channel in the
+        period, oldest first, at most 9 (empty on X and without a comment
+        trigger).
+        """
+        return await self._client.request(
+            "GET",
+            f"/automations/{path_segment(automation_id)}/results",
+            query={"period": period, "time_zone": time_zone},
+        )
+
+    async def event_story(self, automation_id: str, event_id: str) -> Any:
+        """``GET /automations/{id}/events/{event_id}/story`` - one person's
+        whole story with the automation (the dashboard's person panel).
+
+        Take ``event_id`` from :meth:`list_events` (``filter="clicked"`` or
+        ``"answered"`` lists the people who tapped or wrote back). Requires
+        the ``automations:read`` scope; ``400 validation_error`` when
+        ``event_id`` is not a number, ``404 not_found`` when the automation
+        is not in the key's workspace or the event is not one of its
+        events.
+
+        Returns ``{"data": {"event_id", "event", "kind", "said", "post",
+        "dm", "messages"}}``: ``event`` is the same object as one row of
+        :meth:`list_events`; ``kind`` is ``comment``, ``dm`` or
+        ``story_reply``; ``said`` = what the person commented or wrote;
+        ``post`` = ``{"caption", "thumbnail"}`` of the post the comment is
+        on (``None`` for a DM or story reply); ``dm`` = ``{"text",
+        "button"}``, what the automation sends now; ``messages`` =
+        ``[{"id", "direction", "text", "at", "automation"}]``, the DM
+        conversation with the person from the comment to 8 days later,
+        oldest first, at most 60 (``direction`` ``incoming`` or
+        ``outgoing``; ``automation`` is ``True`` for a message an
+        automation sent). ``messages``, and ``said`` for a ``dm`` or
+        ``story_reply``, are ``None`` unless the key also has the
+        ``inbox:read`` scope.
+        """
+        return await self._client.request(
+            "GET",
+            f"/automations/{path_segment(automation_id)}/events/{path_segment(event_id)}/story",
         )

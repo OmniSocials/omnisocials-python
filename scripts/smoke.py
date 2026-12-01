@@ -10,7 +10,8 @@ Verifies (without any network access):
 - tampered bodies and stale timestamps are rejected
 - a missing API key raises AuthenticationError at construction time
 - tags calls (and the tag fields on posts and analytics) send the right
-  method, path, query and body (through httpx.MockTransport, sync and async)
+  method, path, query and body, and posts.update sends the link card fields
+  (None as null) (through httpx.MockTransport, sync and async)
 - limits and feature request calls send the right method, path, query and
   body, return the outcome, and a 409 not_requestable keeps the limit in the
   error body (through httpx.MockTransport, sync and async)
@@ -106,7 +107,7 @@ EXPECTED = {
     "credits": ["get"],
     "locations": ["search", "validate"],
     "pinterest": ["list_products", "validate_product"],
-    "automations": ["list", "get", "create", "update", "delete", "list_events"],
+    "automations": ["list", "get", "create", "update", "delete", "list_events", "results", "event_story"],
     "ads": [
         "list_accounts",
         "capabilities",
@@ -434,6 +435,17 @@ def check_tags_transport():
     )
     client.posts.update("55", content="New text")
     ok("tags" not in stub.body(), "posts.update leaves tags out when not given")
+    ok("link_url" not in stub.body(), "posts.update leaves the link card out when not given")
+
+    client.posts.update(
+        "55", link_url="https://example.com/blog/new-feature", link_title="New feature"
+    )
+    ok(
+        stub.body() == {"link_url": "https://example.com/blog/new-feature", "link_title": "New feature"},
+        "posts.update sends link_url and link_title",
+    )
+    client.posts.update("55", link_url=None)
+    ok(stub.body() == {"link_url": None}, "posts.update(link_url=None) sends an explicit null (removes the card)")
     client.close()
 
     print("Tags transport (stubbed, async):")
@@ -470,6 +482,11 @@ def check_tags_transport():
         ok(stub.calls[-1].url.params == httpx.QueryParams({"tag": "Question"}), "async posts.list sends tag")
         await async_client.posts.update("55", tags=[])
         ok(stub.body() == {"tags": []}, "async posts.update sends tags=[]")
+        await async_client.posts.update("55", link_url="https://example.com/a", link_title="A")
+        ok(
+            stub.body() == {"link_url": "https://example.com/a", "link_title": "A"},
+            "async posts.update sends link_url and link_title",
+        )
         await async_client.aclose()
 
     asyncio.run(run_async())
@@ -1137,6 +1154,7 @@ ID_PATHS = [
     ("automations", "update", "PATCH", "/v1/automations/", ""),
     ("automations", "delete", "DELETE", "/v1/automations/", ""),
     ("automations", "list_events", "GET", "/v1/automations/", "/events"),
+    ("automations", "results", "GET", "/v1/automations/", "/results"),
     ("inbox", "mark_read", "POST", "/v1/inbox/conversations/", "/read"),
 ]
 
@@ -1272,6 +1290,165 @@ def check_inbox_reply_mention():
             and res["mention"]["name"] == "Jamie Rivera",
             "async inbox.reply sends mention_author and returns mention",
         )
+        await async_client.aclose()
+
+    asyncio.run(run_async())
+
+
+def check_automation_results():
+    print("Automation results, events filter, story and DM link button (stubbed, sync and async):")
+
+    def answer(request):
+        stub_calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "period": "7d",
+                    "unit": "day",
+                    "time_zone": "Europe/Amsterdam",
+                    "steps": {"commented": 40, "got_dm": 36, "clicked": 12},
+                    "comments": 52,
+                    "not_sent": [],
+                    "series": [
+                        {
+                            "day": "2026-11-23",
+                            "sent": 6,
+                            "clicked": 2,
+                            "commented": 7,
+                            "answered": 1,
+                            "not_sent": 1,
+                            "tapped": 0,
+                            "got_link": 0,
+                            "follow_ups": 0,
+                        }
+                    ],
+                    "posts": [
+                        {
+                            "post_id": "88123",
+                            "day": "2026-11-23",
+                            "platform": "instagram",
+                            "kind": "reel",
+                            "title": "Comment GUIDE",
+                            "thumbnail": None,
+                        }
+                    ],
+                }
+            },
+        )
+
+    stub_calls = []
+    client = OmniSocials(api_key="omsk_test_x", max_retries=0)
+    client._http.close()
+    client._http = httpx.Client(
+        transport=httpx.MockTransport(answer), headers=client._default_headers()
+    )
+    res = client.automations.results("318", period="7d", time_zone="Europe/Amsterdam")
+    sent = stub_calls[-1]
+    ok(
+        sent.method == "GET"
+        and sent.url.raw_path.decode().split("?")[0] == "/v1/automations/318/results"
+        and dict(sent.url.params) == {"period": "7d", "time_zone": "Europe/Amsterdam"}
+        and res["data"]["steps"]["clicked"] == 12
+        and res["data"]["series"][0]["not_sent"] == 1
+        and res["data"]["posts"][0]["post_id"] == "88123",
+        "automations.results sends period and time_zone (series counts and posts come back)",
+    )
+    client.automations.results("a/b")
+    ok(
+        stub_calls[-1].url.raw_path.decode() == "/v1/automations/a%2Fb/results",
+        "automations.results encodes the id and sends no query when none is given",
+    )
+    client.automations.list_events("318", filter="answered", outcome="sent")
+    ok(
+        stub_calls[-1].url.raw_path.decode().split("?")[0] == "/v1/automations/318/events"
+        and dict(stub_calls[-1].url.params) == {"outcome": "sent", "filter": "answered"},
+        "automations.list_events sends filter",
+    )
+    client.automations.list_events("318")
+    ok("filter" not in stub_calls[-1].url.params, "list_events leaves filter out when not given")
+    client.automations.list_events("318", outcome="not_sent")
+    ok(
+        dict(stub_calls[-1].url.params) == {"outcome": "not_sent"},
+        "automations.list_events sends outcome not_sent",
+    )
+    client.automations.event_story("318", "5521")
+    ok(
+        stub_calls[-1].method == "GET"
+        and stub_calls[-1].url.raw_path.decode() == "/v1/automations/318/events/5521/story",
+        "automations.event_story sends GET /automations/{id}/events/{event_id}/story",
+    )
+    client.automations.event_story("a/b", "c/d")
+    ok(
+        stub_calls[-1].url.raw_path.decode() == "/v1/automations/a%2Fb/events/c%2Fd/story",
+        "automations.event_story encodes both ids",
+    )
+    before = len(stub_calls)
+    for bad in ("", ".", ".."):
+        for call in (
+            lambda: client.automations.event_story(bad, "5521"),
+            lambda: client.automations.event_story("318", bad),
+        ):
+            try:
+                call()
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"FAILED: event_story with an id of {bad!r} was not refused")
+    ok(len(stub_calls) == before, "event_story refuses an empty, '.' or '..' id and sends nothing")
+    button = {"title": "Get the guide", "url": "https://example.com/guide"}
+    client.automations.create(
+        post_id="1024",
+        trigger={"keywords": ["guide"]},
+        actions={"dm": {"text": "Here is the guide", "button": button}},
+    )
+    ok(
+        json.loads(stub_calls[-1].content)["actions"]["dm"]
+        == {"text": "Here is the guide", "button": button},
+        "automations.create sends actions.dm.button",
+    )
+    client.automations.update("318", actions={"dm": {"text": "Here is the guide", "button": None}})
+    ok(
+        json.loads(stub_calls[-1].content)["actions"]["dm"]
+        == {"text": "Here is the guide", "button": None},
+        "automations.update keeps dm.button None as JSON null",
+    )
+    client.close()
+
+    async def run_async():
+        async_client = AsyncOmniSocials(api_key="omsk_test_x", max_retries=0)
+        await async_client._http.aclose()
+        async_client._http = httpx.AsyncClient(
+            transport=httpx.MockTransport(answer),
+            headers=async_client._default_headers(),
+        )
+        res = await async_client.automations.results("318", period="all")
+        ok(
+            stub_calls[-1].url.raw_path.decode() == "/v1/automations/318/results?period=all"
+            and res["data"]["series"][0]["day"] == "2026-11-23",
+            "async automations.results sends period",
+        )
+        await async_client.automations.list_events("318", filter="clicked")
+        ok(
+            stub_calls[-1].url.params.get("filter") == "clicked",
+            "async automations.list_events sends filter",
+        )
+        await async_client.automations.list_events("318", outcome="not_sent")
+        ok(
+            stub_calls[-1].url.params.get("outcome") == "not_sent",
+            "async automations.list_events sends outcome not_sent",
+        )
+        await async_client.automations.event_story("a/b", "5521")
+        ok(
+            stub_calls[-1].url.raw_path.decode() == "/v1/automations/a%2Fb/events/5521/story",
+            "async automations.event_story encodes both ids",
+        )
+        try:
+            await async_client.automations.event_story("318", "..")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("FAILED: async event_story with an id of '..' was not refused")
         await async_client.aclose()
 
     asyncio.run(run_async())
@@ -1420,5 +1597,6 @@ if __name__ == "__main__":
     check_x_statistics_transport()
     check_path_segments()
     check_inbox_reply_mention()
+    check_automation_results()
     check_webhook_verification()
     print(f"\nAll {CHECKS} checks passed.")
