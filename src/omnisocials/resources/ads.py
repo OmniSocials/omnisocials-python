@@ -19,6 +19,10 @@ first attempt may have started the ad. Budgets are in major currency units
 and picked in the OmniSocials dashboard. The scopes ``ads:read`` and
 ``ads:write`` are opt-in on the API key (the Ads switch).
 
+``creatives`` is Ads > Creatives: the ad types with an example of each, and
+makes of 3 versions of one type in the workspace's brand. ``creatives.make``
+spends credits (1 per version) and follows the same no-retry rule.
+
 The sub-resources of the Ads API parity build (``objects``, ``campaign_ads``,
 ``comments``, ``targeting``, ``audiences``, ``lead_forms``, ``leads``,
 ``conversions``, ``insights``, ``reports``, ``rules``, ``results``, ``media``,
@@ -58,6 +62,8 @@ __all__ = [
     "AsyncAds",
     "AdDrafts",
     "AsyncAdDrafts",
+    "AdCreatives",
+    "AsyncAdCreatives",
     "AdObjects",
     "AsyncAdObjects",
     "AdCampaignAds",
@@ -211,9 +217,12 @@ class AdDrafts:
         ``conversions``, ``messages`` or ``calls`` (each network's goal in
         ``ads.capabilities()`` says what it ``needs``). ``platforms`` lists
         network keys (``meta``, ``pinterest``, ``tiktok``, ``linkedin``,
-        ``x``, ``google``) or ``{"platform": ..., "budget_amount": ...,
+        ``x``, ``google``, ``reddit``, ``openai``, ``microsoft``) or ``{"platform": ..., "budget_amount": ...,
         "ad_account_id": ..., "settings": {...}}`` per network (``settings``:
-        bidding, conversion goal, lead form, messaging). ``budget`` is the daily amount per network,
+        bidding, conversion goal, lead form, messaging, Google's ``kind``, and
+        Microsoft's ``{"kind": "search", "search": {"keywords": [...],
+        "negative_keywords": [...], "search_partners": False}}`` for search
+        ads on Bing). ``budget`` is the daily amount per network,
         ``{"amount": 10, "currency": "EUR"}``. ``schedule`` is
         ``{"duration_days": 7}`` (``None`` runs until it is stopped).
         ``targeting`` needs ``countries``; ``automatic_audience=True`` lets
@@ -223,8 +232,9 @@ class AdDrafts:
         ``primary_text``, ``link`` and optionally ``headline``,
         ``description``, ``cta``, ``primary_text_b`` (an A/B test),
         ``network`` (per network extras such as ``lead_form_id``,
-        ``media_ref``, ``spark_auth_code`` or Google's
-        ``responsive_search_ad``) and, on Meta,
+        ``media_ref``, ``spark_auth_code``, Google's or Microsoft's
+        ``responsive_search_ad``, Microsoft's ``business_name`` and ``logo``,
+        or ChatGPT's ``context_hints``) and, on Meta,
         ``placement_media={"stories_reels": {...}}`` (an upright 9:16 file
         for Stories and Reels).
 
@@ -334,6 +344,116 @@ class AdDrafts:
             f"/ads/drafts/{_seg(group_id)}/launch",
             json=body,
             retry=RATE_LIMIT_ONLY,
+        )
+
+
+class AdCreatives:
+    """Ads > Creatives: the ad types with an example of each, and ads made
+    in the workspace's brand. A make writes 3 versions of one ad type and
+    costs credits (1 per version); every made file is also in the media
+    Library, so a post or an ad draft can use it (put ``media["url"]`` in
+    an ad of ``ads.drafts.create()``)."""
+
+    def __init__(self, client: "OmniSocials") -> None:
+        self._client = client
+
+    def types(self) -> Any:
+        """``GET /ads/creatives/types`` - the ad types you can make, each
+        with one example made for a made-up brand.
+
+        The answer is ``{"data": {"items", "taxonomy", "makes", "briefs",
+        "blocked", "brand", "pricing"}}``. ``items`` holds one example per
+        ad type (media urls are absolute). ``makes`` says per type what a
+        make produces: ``asset`` (``image``, ``video`` or ``carousel``),
+        ``ratio``, ``needs_picture``, ``facts`` (the brief must hold the real
+        facts) and ``cards``. ``briefs`` holds a starting brief per type.
+        ``blocked`` says why a type cannot be made on this server right now
+        (``None`` = it can). ``brand`` is the name, website and colours a
+        make uses. ``pricing`` is ``versions_per_make``,
+        ``credits_per_version`` and ``credits_per_make``. Requires
+        ``ads:read``."""
+        return self._client.request("GET", "/ads/creatives/types")
+
+    def make(
+        self,
+        *,
+        ad_type: str,
+        brief: Optional[str] = None,
+        example_id: Optional[str] = None,
+    ) -> Any:
+        """``POST /ads/creatives`` - make 3 versions of one ad type in the
+        workspace's brand. SPENDS CREDITS.
+
+        ``ad_type`` is a key of ``makes`` from ``types()``. ``brief`` (at
+        most 1,500 characters) says what the ad should say: start from
+        ``briefs[ad_type]`` and, for the types with ``facts``, fill in its
+        lines. Facts are never made up: a missing name, quote, number, price
+        or deadline shows as a [placeholder]. ``example_id`` is the example
+        the make follows (an ``items[].id`` of the same type; default the
+        type's own example).
+
+        Answers at once (202) with ``{"data": {"batch_id", "credits_used",
+        "creatives"}}``: the 3 versions in status ``making``. Read them with
+        ``list(batch_id=...)`` until each is ``ready`` (usually 10 to 30
+        seconds) or ``failed`` (its credit is given back). Costs 1 credit
+        per version (3 per make) from the organisation's balance:
+        ``402 insufficient_credits`` when it is too low. ``429
+        too_many_makes`` after 20 makes in an hour per workspace. ``503
+        copy_not_configured``, ``pictures_not_configured`` or
+        ``queue_failed``: nothing is charged. Not retried after a 5xx, a
+        timeout or a lost connection (only after a 429): read the batch with
+        ``list()`` to see whether it started. Requires ``ads:write`` and the
+        ``manage_ads`` permission.
+        """
+        body = drop_none(
+            {"ad_type": ad_type, "brief": brief, "example_id": example_id}
+        )
+        return self._client.request(
+            "POST", "/ads/creatives", json=body, retry=RATE_LIMIT_ONLY
+        )
+
+    def list(
+        self,
+        *,
+        batch_id: Optional[str] = None,
+        limit: Optional[int] = None,
+        before: Optional[str] = None,
+    ) -> Any:
+        """``GET /ads/creatives`` - the made versions of the workspace
+        (by a person or through the API), newest first, 30 at a time
+        (``limit`` up to 60).
+
+        ``batch_id`` gives the 3 versions of one make. ``before`` (a
+        ``created_at``) gives the next page; the answer's ``next_before`` is
+        that value, ``None`` on the last page. The answer is ``{"data":
+        {"creatives": [...], "next_before": ...}}``. A version has ``id``,
+        ``batch_id``, ``version``, ``ad_type``, ``type_name``,
+        ``example_id``, ``status`` (``making``, ``ready`` or ``failed``),
+        ``asset``, ``media`` (``None`` until ready: ``kind``, ``url``,
+        ``width``, ``height``, ``duration_s``, ``poster_url``, ``cards`` for
+        a carousel and ``library_ids``), ``ad_text`` (``primary_text`` and
+        ``headline``), ``brief``, ``error`` (``code`` and ``message``),
+        ``credits``, ``source`` (``dashboard`` or ``api``) and
+        ``created_at``. Requires ``ads:read``."""
+        return self._client.request(
+            "GET",
+            "/ads/creatives",
+            query={"batch_id": batch_id, "limit": limit, "before": before},
+        )
+
+    def get(self, creative_id: str) -> Any:
+        """``GET /ads/creatives/{id}`` - one made version (the same shape
+        as an item of ``list()``). Requires ``ads:read``."""
+        return self._client.request("GET", f"/ads/creatives/{_seg(creative_id)}")
+
+    def delete(self, creative_id: str) -> Any:
+        """``DELETE /ads/creatives/{id}`` - take a made version out of the
+        list. Its files stay in the media Library, and an ad that uses it
+        keeps it. A version that is still ``making`` cannot be removed. The
+        answer is ``{"data": {"removed": True}}``. Requires ``ads:write`` and
+        the ``manage_ads`` permission."""
+        return self._client.request(
+            "DELETE", f"/ads/creatives/{_seg(creative_id)}"
         )
 
 
@@ -2033,7 +2153,8 @@ class AdGoogle:
         external_ad_set_id: Optional[str] = None,
     ) -> Any:
         """``GET /ads/google/keywords`` - search keywords and negative
-        keywords. Requires ``ads:read``."""
+        keywords. Also for a Microsoft Advertising ad account (the ad set id
+        as the tree gives it, campaign-adgroup). Requires ``ads:read``."""
         return self._client.request(
             "GET",
             "/ads/google/keywords",
@@ -2076,7 +2197,8 @@ class AdGoogle:
         )
 
     def labels(self, *, ad_account_id: Union[int, str]) -> Any:
-        """``GET /ads/google/labels``. Requires ``ads:read``."""
+        """``GET /ads/google/labels``. Also for a Microsoft Advertising ad
+        account. Requires ``ads:read``."""
         return self._client.request(
             "GET", "/ads/google/labels", query={"ad_account_id": ad_account_id}
         )
@@ -2095,6 +2217,8 @@ class Ads:
     def __init__(self, client: "OmniSocials") -> None:
         self._client = client
         self.drafts = AdDrafts(client)
+        #: Ads > Creatives: ad types with examples, and ads made in your brand (credits).
+        self.creatives = AdCreatives(client)
         #: Campaigns, ad sets and ads of an ad account, also the ones made outside OmniSocials, and their import.
         self.objects = AdObjects(client)
         #: The ads of an OmniSocials campaign.
@@ -2418,8 +2542,13 @@ class Ads:
         totals. ``totals["spend"]`` is ``None`` when the campaigns use more
         than one currency (``totals["currency"]`` names the one currency):
         read ``totals_by_currency`` then, one row per currency with
-        ``currency``, ``spend``, ``impressions`` and ``clicks`` (spend is
-        never added across currencies). Requires ``ads:read``."""
+        ``currency``, ``spend``, ``impressions`` and ``clicks``, as the
+        networks report it. ``totals_converted`` (``currency``, ``spend``,
+        ``unconverted``) is the spend of every currency in
+        ``display_currency``: each day's spend at that day's ECB euro
+        reference rate; spend in a currency without an ECB rate stays in
+        ``unconverted`` (its own units) and is not in ``spend``. Both are
+        ``None`` when no currency is known. Requires ``ads:read``."""
         return self._client.request("GET", "/ads/overview")
 
     def suggestions(self) -> Any:
@@ -2509,9 +2638,12 @@ class AsyncAdDrafts:
         ``conversions``, ``messages`` or ``calls`` (each network's goal in
         ``ads.capabilities()`` says what it ``needs``). ``platforms`` lists
         network keys (``meta``, ``pinterest``, ``tiktok``, ``linkedin``,
-        ``x``, ``google``) or ``{"platform": ..., "budget_amount": ...,
+        ``x``, ``google``, ``reddit``, ``openai``, ``microsoft``) or ``{"platform": ..., "budget_amount": ...,
         "ad_account_id": ..., "settings": {...}}`` per network (``settings``:
-        bidding, conversion goal, lead form, messaging). ``budget`` is the daily amount per network,
+        bidding, conversion goal, lead form, messaging, Google's ``kind``, and
+        Microsoft's ``{"kind": "search", "search": {"keywords": [...],
+        "negative_keywords": [...], "search_partners": False}}`` for search
+        ads on Bing). ``budget`` is the daily amount per network,
         ``{"amount": 10, "currency": "EUR"}``. ``schedule`` is
         ``{"duration_days": 7}`` (``None`` runs until it is stopped).
         ``targeting`` needs ``countries``; ``automatic_audience=True`` lets
@@ -2521,8 +2653,9 @@ class AsyncAdDrafts:
         ``primary_text``, ``link`` and optionally ``headline``,
         ``description``, ``cta``, ``primary_text_b`` (an A/B test),
         ``network`` (per network extras such as ``lead_form_id``,
-        ``media_ref``, ``spark_auth_code`` or Google's
-        ``responsive_search_ad``) and, on Meta,
+        ``media_ref``, ``spark_auth_code``, Google's or Microsoft's
+        ``responsive_search_ad``, Microsoft's ``business_name`` and ``logo``,
+        or ChatGPT's ``context_hints``) and, on Meta,
         ``placement_media={"stories_reels": {...}}`` (an upright 9:16 file
         for Stories and Reels).
 
@@ -2632,6 +2765,116 @@ class AsyncAdDrafts:
             f"/ads/drafts/{_seg(group_id)}/launch",
             json=body,
             retry=RATE_LIMIT_ONLY,
+        )
+
+
+class AsyncAdCreatives:
+    """Ads > Creatives: the ad types with an example of each, and ads made
+    in the workspace's brand. A make writes 3 versions of one ad type and
+    costs credits (1 per version); every made file is also in the media
+    Library, so a post or an ad draft can use it (put ``media["url"]`` in
+    an ad of ``ads.drafts.create()``)."""
+
+    def __init__(self, client: "AsyncOmniSocials") -> None:
+        self._client = client
+
+    async def types(self) -> Any:
+        """``GET /ads/creatives/types`` - the ad types you can make, each
+        with one example made for a made-up brand.
+
+        The answer is ``{"data": {"items", "taxonomy", "makes", "briefs",
+        "blocked", "brand", "pricing"}}``. ``items`` holds one example per
+        ad type (media urls are absolute). ``makes`` says per type what a
+        make produces: ``asset`` (``image``, ``video`` or ``carousel``),
+        ``ratio``, ``needs_picture``, ``facts`` (the brief must hold the real
+        facts) and ``cards``. ``briefs`` holds a starting brief per type.
+        ``blocked`` says why a type cannot be made on this server right now
+        (``None`` = it can). ``brand`` is the name, website and colours a
+        make uses. ``pricing`` is ``versions_per_make``,
+        ``credits_per_version`` and ``credits_per_make``. Requires
+        ``ads:read``."""
+        return await self._client.request("GET", "/ads/creatives/types")
+
+    async def make(
+        self,
+        *,
+        ad_type: str,
+        brief: Optional[str] = None,
+        example_id: Optional[str] = None,
+    ) -> Any:
+        """``POST /ads/creatives`` - make 3 versions of one ad type in the
+        workspace's brand. SPENDS CREDITS.
+
+        ``ad_type`` is a key of ``makes`` from ``types()``. ``brief`` (at
+        most 1,500 characters) says what the ad should say: start from
+        ``briefs[ad_type]`` and, for the types with ``facts``, fill in its
+        lines. Facts are never made up: a missing name, quote, number, price
+        or deadline shows as a [placeholder]. ``example_id`` is the example
+        the make follows (an ``items[].id`` of the same type; default the
+        type's own example).
+
+        Answers at once (202) with ``{"data": {"batch_id", "credits_used",
+        "creatives"}}``: the 3 versions in status ``making``. Read them with
+        ``list(batch_id=...)`` until each is ``ready`` (usually 10 to 30
+        seconds) or ``failed`` (its credit is given back). Costs 1 credit
+        per version (3 per make) from the organisation's balance:
+        ``402 insufficient_credits`` when it is too low. ``429
+        too_many_makes`` after 20 makes in an hour per workspace. ``503
+        copy_not_configured``, ``pictures_not_configured`` or
+        ``queue_failed``: nothing is charged. Not retried after a 5xx, a
+        timeout or a lost connection (only after a 429): read the batch with
+        ``list()`` to see whether it started. Requires ``ads:write`` and the
+        ``manage_ads`` permission.
+        """
+        body = drop_none(
+            {"ad_type": ad_type, "brief": brief, "example_id": example_id}
+        )
+        return await self._client.request(
+            "POST", "/ads/creatives", json=body, retry=RATE_LIMIT_ONLY
+        )
+
+    async def list(
+        self,
+        *,
+        batch_id: Optional[str] = None,
+        limit: Optional[int] = None,
+        before: Optional[str] = None,
+    ) -> Any:
+        """``GET /ads/creatives`` - the made versions of the workspace
+        (by a person or through the API), newest first, 30 at a time
+        (``limit`` up to 60).
+
+        ``batch_id`` gives the 3 versions of one make. ``before`` (a
+        ``created_at``) gives the next page; the answer's ``next_before`` is
+        that value, ``None`` on the last page. The answer is ``{"data":
+        {"creatives": [...], "next_before": ...}}``. A version has ``id``,
+        ``batch_id``, ``version``, ``ad_type``, ``type_name``,
+        ``example_id``, ``status`` (``making``, ``ready`` or ``failed``),
+        ``asset``, ``media`` (``None`` until ready: ``kind``, ``url``,
+        ``width``, ``height``, ``duration_s``, ``poster_url``, ``cards`` for
+        a carousel and ``library_ids``), ``ad_text`` (``primary_text`` and
+        ``headline``), ``brief``, ``error`` (``code`` and ``message``),
+        ``credits``, ``source`` (``dashboard`` or ``api``) and
+        ``created_at``. Requires ``ads:read``."""
+        return await self._client.request(
+            "GET",
+            "/ads/creatives",
+            query={"batch_id": batch_id, "limit": limit, "before": before},
+        )
+
+    async def get(self, creative_id: str) -> Any:
+        """``GET /ads/creatives/{id}`` - one made version (the same shape
+        as an item of ``list()``). Requires ``ads:read``."""
+        return await self._client.request("GET", f"/ads/creatives/{_seg(creative_id)}")
+
+    async def delete(self, creative_id: str) -> Any:
+        """``DELETE /ads/creatives/{id}`` - take a made version out of the
+        list. Its files stay in the media Library, and an ad that uses it
+        keeps it. A version that is still ``making`` cannot be removed. The
+        answer is ``{"data": {"removed": True}}``. Requires ``ads:write`` and
+        the ``manage_ads`` permission."""
+        return await self._client.request(
+            "DELETE", f"/ads/creatives/{_seg(creative_id)}"
         )
 
 
@@ -4260,7 +4503,8 @@ class AsyncAdGoogle:
         external_ad_set_id: Optional[str] = None,
     ) -> Any:
         """``GET /ads/google/keywords`` - search keywords and negative
-        keywords. Requires ``ads:read``."""
+        keywords. Also for a Microsoft Advertising ad account (the ad set id
+        as the tree gives it, campaign-adgroup). Requires ``ads:read``."""
         return await self._client.request(
             "GET",
             "/ads/google/keywords",
@@ -4303,7 +4547,8 @@ class AsyncAdGoogle:
         )
 
     async def labels(self, *, ad_account_id: Union[int, str]) -> Any:
-        """``GET /ads/google/labels``. Requires ``ads:read``."""
+        """``GET /ads/google/labels``. Also for a Microsoft Advertising ad
+        account. Requires ``ads:read``."""
         return await self._client.request(
             "GET", "/ads/google/labels", query={"ad_account_id": ad_account_id}
         )
@@ -4322,6 +4567,8 @@ class AsyncAds:
     def __init__(self, client: "AsyncOmniSocials") -> None:
         self._client = client
         self.drafts = AsyncAdDrafts(client)
+        #: Ads > Creatives: ad types with examples, and ads made in your brand (credits).
+        self.creatives = AsyncAdCreatives(client)
         #: Campaigns, ad sets and ads of an ad account, also the ones made outside OmniSocials, and their import.
         self.objects = AsyncAdObjects(client)
         #: The ads of an OmniSocials campaign.
@@ -4645,8 +4892,13 @@ class AsyncAds:
         totals. ``totals["spend"]`` is ``None`` when the campaigns use more
         than one currency (``totals["currency"]`` names the one currency):
         read ``totals_by_currency`` then, one row per currency with
-        ``currency``, ``spend``, ``impressions`` and ``clicks`` (spend is
-        never added across currencies). Requires ``ads:read``."""
+        ``currency``, ``spend``, ``impressions`` and ``clicks``, as the
+        networks report it. ``totals_converted`` (``currency``, ``spend``,
+        ``unconverted``) is the spend of every currency in
+        ``display_currency``: each day's spend at that day's ECB euro
+        reference rate; spend in a currency without an ECB rate stays in
+        ``unconverted`` (its own units) and is not in ``spend``. Both are
+        ``None`` when no currency is known. Requires ``ads:read``."""
         return await self._client.request("GET", "/ads/overview")
 
     async def suggestions(self) -> Any:

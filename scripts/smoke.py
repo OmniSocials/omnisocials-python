@@ -22,6 +22,10 @@ Verifies (without any network access):
 - ads calls send the right method, path and body, and a call that can start
   ad spend is sent once after a 502 or a lost connection while a read is
   retried (through httpx.MockTransport, sync and async)
+- ads.creatives calls send the right method, path, query and body, and
+  creatives.make (it spends credits) is sent once after a 502 or a lost
+  connection and retried after a 429 (through httpx.MockTransport, sync and
+  async)
 - accounts.update sends only the x_statistics keys given (None is sent as
   null), analytics.refresh_post POSTs the refresh and is retried only after
   a 429, never after a 502 or a lost connection, and credits.get GETs
@@ -133,6 +137,10 @@ EXPECTED = {
 
 DRAFT_METHODS = ["defaults", "create", "get", "update", "delete", "attach_account", "launch"]
 
+# Ads > Creatives (2026-12-01): one method per route of
+# backend/routes/api/v1/adsCreatives.js.
+CREATIVE_METHODS = ["types", "make", "list", "get", "delete"]
+
 # The Ads API parity sub-resources (2026-11-05): one method per route of
 # backend/routes/api/v1/adsParity.js (108 with bulk_status and duplicate).
 ADS_PARITY = {
@@ -199,6 +207,12 @@ def check_client_surface():
             callable(fn) and not inspect.iscoroutinefunction(fn),
             f"client.ads.drafts.{method} is a sync method",
         )
+    for method in CREATIVE_METHODS:
+        fn = getattr(client.ads.creatives, method, None)
+        ok(
+            callable(fn) and not inspect.iscoroutinefunction(fn),
+            f"client.ads.creatives.{method} is a sync method",
+        )
     check_ads_parity_surface(client.ads, False)
     ok(
         not hasattr(client.ads, "create"),
@@ -226,6 +240,12 @@ def check_client_surface():
         ok(
             inspect.iscoroutinefunction(fn),
             f"async client.ads.drafts.{method} is async",
+        )
+    for method in CREATIVE_METHODS:
+        fn = getattr(async_client.ads.creatives, method, None)
+        ok(
+            inspect.iscoroutinefunction(fn),
+            f"async client.ads.creatives.{method} is async",
         )
     check_ads_parity_surface(async_client.ads, True)
     ok(not hasattr(async_client.ads, "create"), "async client.ads.create is gone")
@@ -422,6 +442,12 @@ def check_tags_transport():
         stub.calls[-1].url.params == httpx.QueryParams({"period": "30d", "tag": "Question"}),
         "analytics.overview sends tag",
     )
+    client.analytics.overview(period="7d", timezone="Europe/Amsterdam", include_outside_posts=False)
+    ok(
+        stub.calls[-1].url.params
+        == httpx.QueryParams({"period": "7d", "timezone": "Europe/Amsterdam", "include_outside_posts": "false"}),
+        "analytics.overview sends timezone and include_outside_posts=false",
+    )
 
     client.posts.create(content="Hi", tags=["Question", 7])
     ok(stub.body() == {"content": "Hi", "tags": ["Question", 7]}, "posts.create sends tags")
@@ -480,6 +506,11 @@ def check_tags_transport():
         )
         await async_client.posts.list(tag="Question")
         ok(stub.calls[-1].url.params == httpx.QueryParams({"tag": "Question"}), "async posts.list sends tag")
+        await async_client.analytics.overview(timezone="UTC", include_outside_posts=True)
+        ok(
+            stub.calls[-1].url.params == httpx.QueryParams({"timezone": "UTC", "include_outside_posts": "true"}),
+            "async analytics.overview sends timezone and include_outside_posts",
+        )
         await async_client.posts.update("55", tags=[])
         ok(stub.body() == {"tags": []}, "async posts.update sends tags=[]")
         await async_client.posts.update("55", link_url="https://example.com/a", link_title="A")
@@ -869,9 +900,11 @@ def check_x_statistics_transport():
 
 
 def money_calls(ads):
-    """Every ads call that can start or raise spend, with valid arguments."""
+    """Every ads call that can start or raise spend, or spends credits, with
+    valid arguments."""
     return {
         "drafts.launch": lambda: ads.drafts.launch("g-1", confirm_budget_amount=10),
+        "creatives.make": lambda: ads.creatives.make(ad_type="testimonial", brief="Quote: fake"),
         "activate": lambda: ads.activate(7, 25),
         "activate_multi": lambda: ads.activate_multi([7, 8], 25),
         "resume": lambda: ads.resume(7),
@@ -993,6 +1026,65 @@ def check_ads_transport():
     stub.reset(429, 200)
     client.ads.activate(7, 25)
     ok(len(stub.calls) == 2, "ads.activate after a 429 is retried")
+
+    # Ads > Creatives: method, path, query and body; make spends credits.
+    stub.reset(200)
+    client.ads.creatives.types()
+    ok(
+        stub.calls[-1].method == "GET" and stub.path() == "/v1/ads/creatives/types",
+        "ads.creatives.types GETs /ads/creatives/types",
+    )
+    stub.reset(202)
+    result = client.ads.creatives.make(ad_type="testimonial", brief="Quote: fake")
+    ok(
+        stub.calls[-1].method == "POST"
+        and stub.path() == "/v1/ads/creatives"
+        and stub.body() == {"ad_type": "testimonial", "brief": "Quote: fake"}
+        and result == {"data": {"ok": True}},
+        "ads.creatives.make POSTs ad_type and brief (example_id left out) and reads the 202",
+    )
+    client.ads.creatives.make(ad_type="offer", example_id="offer-1")
+    ok(
+        stub.body() == {"ad_type": "offer", "example_id": "offer-1"},
+        "ads.creatives.make sends example_id when given",
+    )
+    stub.reset(200)
+    client.ads.creatives.list(batch_id="b-1", limit=60, before="2026-12-01T10:00:00Z")
+    ok(
+        stub.calls[-1].method == "GET"
+        and stub.calls[-1].url.path == "/v1/ads/creatives"
+        and stub.calls[-1].url.params
+        == httpx.QueryParams({"batch_id": "b-1", "limit": "60", "before": "2026-12-01T10:00:00Z"}),
+        "ads.creatives.list sends batch_id, limit and before",
+    )
+    client.ads.creatives.list()
+    ok(stub.calls[-1].url.query == b"", "ads.creatives.list without filters sends no query")
+    client.ads.creatives.get("c 1/x")
+    ok(
+        stub.calls[-1].method == "GET" and stub.path() == "/v1/ads/creatives/c%201%2Fx",
+        "ads.creatives.get GETs /ads/creatives/{id} with the id encoded",
+    )
+    client.ads.creatives.delete("c-1")
+    ok(
+        stub.calls[-1].method == "DELETE"
+        and stub.path() == "/v1/ads/creatives/c-1"
+        and stub.calls[-1].content == b"",
+        "ads.creatives.delete DELETEs /ads/creatives/{id}",
+    )
+    stub.reset("drop")
+    try:
+        client.ads.creatives.make(ad_type="testimonial")
+    except APIConnectionError:
+        pass
+    else:
+        raise AssertionError("FAILED: a lost connection did not raise")
+    ok(len(stub.calls) == 1, "ads.creatives.make after a lost connection is sent exactly once")
+    stub.reset(429, 202)
+    client.ads.creatives.make(ad_type="testimonial")
+    ok(len(stub.calls) == 2, "ads.creatives.make after a 429 is retried")
+    stub.reset(502, 200)
+    client.ads.creatives.list(batch_id="b-1")
+    ok(len(stub.calls) == 2, "ads.creatives.list (a read) after a 502 is retried")
 
     # Parity calls: method, path, query and body.
     stub.reset(200)
@@ -1117,6 +1209,34 @@ def check_ads_transport():
         stub.reset(502, 200)
         await async_client.ads.capabilities()
         ok(len(stub.calls) == 2, "async ads.capabilities after a 502 is retried")
+
+        stub.reset(202)
+        await async_client.ads.creatives.make(ad_type="testimonial", brief="Quote: fake")
+        ok(
+            stub.calls[-1].method == "POST"
+            and stub.path() == "/v1/ads/creatives"
+            and stub.body() == {"ad_type": "testimonial", "brief": "Quote: fake"},
+            "async ads.creatives.make POSTs /ads/creatives",
+        )
+        stub.reset(429, 202)
+        await async_client.ads.creatives.make(ad_type="testimonial")
+        ok(len(stub.calls) == 2, "async ads.creatives.make after a 429 is retried")
+        stub.reset(200)
+        await async_client.ads.creatives.list(batch_id="b-1")
+        ok(
+            stub.calls[-1].url.path == "/v1/ads/creatives"
+            and stub.calls[-1].url.params == httpx.QueryParams({"batch_id": "b-1"}),
+            "async ads.creatives.list sends batch_id",
+        )
+        await async_client.ads.creatives.types()
+        ok(stub.path() == "/v1/ads/creatives/types", "async ads.creatives.types GETs the types")
+        await async_client.ads.creatives.get("c 1")
+        ok(stub.path() == "/v1/ads/creatives/c%201", "async ads.creatives.get encodes the id")
+        await async_client.ads.creatives.delete("c-1")
+        ok(
+            stub.calls[-1].method == "DELETE" and stub.path() == "/v1/ads/creatives/c-1",
+            "async ads.creatives.delete DELETEs /ads/creatives/{id}",
+        )
         await async_client.aclose()
 
     asyncio.run(run_async())
@@ -1195,6 +1315,8 @@ def check_path_segments():
             lambda: client.webhooks.rotate_secret(bad),
             lambda: client.inbox.mark_read(bad),
             lambda: client.ads.get(bad),
+            lambda: client.ads.creatives.get(bad),
+            lambda: client.ads.creatives.delete(bad),
         ):
             try:
                 call()
@@ -1587,6 +1709,47 @@ def check_webhook_verification():
             raise AssertionError(f"FAILED: malformed header {bad_header!r} did not raise")
 
 
+POST_RESULTS = json.loads(
+    r'''{"data":{"post_id":"42","platforms":{"instagram":{"platform":"instagram","platform_post_id":"ig1","metrics":{"views":1000,"likes":40,"comments":5,"shares":3},"thread_parts":1,"collected_at":"2026-12-02T09:00:00Z"},"facebook":{"platform":"facebook","platform_post_id":"fb1","metrics":{"likes":12},"thread_parts":1,"collected_at":"2026-12-01T11:00:09Z"}},"post":{"id":"42","type":"reel","text":"Five layouts for a calm feed","picture":"https://cdn.example.com/cover.jpg","video":true,"video_url":null,"channels":["instagram","facebook"],"published_at":"2026-12-01T09:00:00.000Z","app_url":"https://app.omnisocials.com/posts/42","post_urls":{"instagram":"https://www.instagram.com/reel/abc/"}},"totals":{"views":1000,"likes":52,"comments":5,"shares":3,"engagements":60,"engagement_rate":4.8},"platform_totals":{"instagram":{"views":1000,"likes":40,"comments":5,"shares":3,"engagements":48,"engagement_rate":4.8},"facebook":{"views":0,"likes":12,"comments":0,"shares":0,"engagements":12,"engagement_rate":0}},"blocked_platforms":["facebook"],"checks":2,"last_checked_at":"2026-12-02T09:00:00.000Z","series":[{"checked_at":"2026-12-01T11:00:09.000Z","views":800,"likes":42,"comments":4,"shares":0,"engagements":46,"engagement_rate":4.25,"platforms":{"instagram":{"views":800,"likes":30,"comments":4,"shares":0,"engagements":34},"facebook":{"views":0,"likes":12,"comments":0,"shares":0,"engagements":12}}},{"checked_at":"2026-12-02T09:00:00.000Z","views":1000,"likes":52,"comments":5,"shares":3,"engagements":60,"engagement_rate":4.8,"platforms":{"instagram":{"views":1000,"likes":40,"comments":5,"shares":3,"engagements":48},"facebook":{"views":0,"likes":12,"comments":0,"shares":0,"engagements":12}}}]}}'''
+)
+
+
+def check_post_results():
+    """GET /analytics/posts/{id} since 2026-12-05: the post page's numbers
+    (post, totals, platform_totals, blocked_platforms, checks,
+    last_checked_at, series) come back next to platforms, untouched."""
+    print("One post's numbers (stubbed, sync and async):")
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json=POST_RESULTS)
+
+    client = OmniSocials(api_key="omsk_test_x", max_retries=0)
+    client._http.close()
+    client._http = httpx.Client(transport=httpx.MockTransport(handler), headers=client._default_headers())
+    res = client.analytics.post("42")
+    ok(calls[-1].method == "GET" and calls[-1].url.raw_path.decode() == "/v1/analytics/posts/42", "analytics.post GETs /analytics/posts/42")
+    d = res["data"]
+    ok(d == POST_RESULTS["data"], "analytics.post returns the answer untouched")
+    ok(d["post"]["text"] == "Five layouts for a calm feed" and d["post"]["video_url"] is None, "analytics.post carries the post")
+    ok(d["totals"]["views"] == 1000 and d["totals"]["engagement_rate"] == 4.8, "analytics.post carries the totals")
+    ok(d["blocked_platforms"] == ["facebook"] and d["checks"] == 2, "analytics.post carries blocked_platforms and checks")
+    last = {k: v for k, v in d["series"][-1].items() if k not in ("checked_at", "platforms")}
+    ok(last == d["totals"], "the last check equals the totals")
+    client.close()
+
+    async def run_async():
+        async_client = AsyncOmniSocials(api_key="omsk_test_x", max_retries=0)
+        await async_client._http.aclose()
+        async_client._http = httpx.AsyncClient(transport=httpx.MockTransport(handler), headers=async_client._default_headers())
+        res = await async_client.analytics.post("42")
+        ok(res["data"]["series"][0]["platforms"]["instagram"]["likes"] == 30, "async analytics.post carries the series per channel")
+        await async_client.aclose()
+
+    asyncio.run(run_async())
+
+
 if __name__ == "__main__":
     check_client_surface()
     check_construction_guards()
@@ -1598,5 +1761,6 @@ if __name__ == "__main__":
     check_path_segments()
     check_inbox_reply_mention()
     check_automation_results()
+    check_post_results()
     check_webhook_verification()
     print(f"\nAll {CHECKS} checks passed.")

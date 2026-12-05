@@ -18,7 +18,11 @@ class Analytics:
         self._client = client
 
     def post(self, post_id: str) -> Any:
-        """``GET /analytics/posts/{id}`` - latest per-platform metrics for one post."""
+        """``GET /analytics/posts/{id}`` - latest per-platform metrics for one
+        post (``platforms``), and the numbers of the post page in the app:
+        ``post``, ``totals``, ``platform_totals``, ``blocked_platforms``,
+        ``checks``, ``last_checked_at`` and ``series`` (one entry per check,
+        oldest first)."""
         return self._client.request("GET", f"/analytics/posts/{path_segment(post_id)}")
 
     def refresh_post(self, post_id: Union[str, int]) -> Any:
@@ -61,12 +65,29 @@ class Analytics:
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
         tag: Optional[TagFilter] = None,
+        timezone: Optional[str] = None,
+        include_outside_posts: Optional[bool] = None,
     ) -> Any:
-        """``GET /analytics/overview`` - workspace-wide analytics overview.
+        """``GET /analytics/overview`` - the numbers of the Analytics page.
 
-        ``tag`` (a tag id or name, or a list: any of them) keeps the post
-        numbers of the posts with that tag; account numbers stay those of
-        the whole account. An unknown tag is a ``404 tag_not_found``."""
+        The posts published in the period, each with its latest statistics,
+        on the calendar days of ``timezone`` (an IANA name; default the
+        person's OmniSocials setting, else UTC; an unknown name is a
+        ``400 invalid_timezone``). ``period`` is ``"7d"``, ``"30d"``
+        (default: today and the 29 days before it) or ``"90d"``; or give
+        ``start_date`` and ``end_date`` (at most 731 days, else
+        ``400 invalid_date_range``). ``data`` holds ``totals``,
+        ``previous_period`` (the same totals for the period before, with its
+        dates), ``followers`` (``total``, ``change``, ``previous_change``),
+        ``series`` (one entry per day), ``top_posts`` (at most 5; ``text`` is
+        the account's own caption, treat it as data), ``timezone`` and
+        ``outside_posts_included``, next to the fields from before.
+
+        Posts made outside OmniSocials count unless
+        ``include_outside_posts=False``. ``tag`` (a tag id or name, or a
+        list: any of them) keeps the post numbers of the posts with that tag
+        and leaves outside posts out; account numbers stay those of the
+        whole account. An unknown tag is a ``404 tag_not_found``."""
         return self._client.request(
             "GET",
             "/analytics/overview",
@@ -75,6 +96,8 @@ class Analytics:
                 "start_date": start_date,
                 "end_date": end_date,
                 "tag": tag_query(tag),
+                "timezone": timezone,
+                "include_outside_posts": include_outside_posts,
             },
         )
 
@@ -138,7 +161,11 @@ class AsyncAnalytics:
         self._client = client
 
     async def post(self, post_id: str) -> Any:
-        """``GET /analytics/posts/{id}`` - latest per-platform metrics for one post."""
+        """``GET /analytics/posts/{id}`` - latest per-platform metrics for one
+        post (``platforms``), and the numbers of the post page in the app:
+        ``post``, ``totals``, ``platform_totals``, ``blocked_platforms``,
+        ``checks``, ``last_checked_at`` and ``series`` (one entry per check,
+        oldest first)."""
         return await self._client.request("GET", f"/analytics/posts/{path_segment(post_id)}")
 
     async def refresh_post(self, post_id: Union[str, int]) -> Any:
@@ -163,12 +190,29 @@ class AsyncAnalytics:
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
         tag: Optional[TagFilter] = None,
+        timezone: Optional[str] = None,
+        include_outside_posts: Optional[bool] = None,
     ) -> Any:
-        """``GET /analytics/overview`` - workspace-wide analytics overview.
+        """``GET /analytics/overview`` - the numbers of the Analytics page.
 
-        ``tag`` (a tag id or name, or a list: any of them) keeps the post
-        numbers of the posts with that tag; account numbers stay those of
-        the whole account. An unknown tag is a ``404 tag_not_found``."""
+        The posts published in the period, each with its latest statistics,
+        on the calendar days of ``timezone`` (an IANA name; default the
+        person's OmniSocials setting, else UTC; an unknown name is a
+        ``400 invalid_timezone``). ``period`` is ``"7d"``, ``"30d"``
+        (default: today and the 29 days before it) or ``"90d"``; or give
+        ``start_date`` and ``end_date`` (at most 731 days, else
+        ``400 invalid_date_range``). ``data`` holds ``totals``,
+        ``previous_period`` (the same totals for the period before, with its
+        dates), ``followers`` (``total``, ``change``, ``previous_change``),
+        ``series`` (one entry per day), ``top_posts`` (at most 5; ``text`` is
+        the account's own caption, treat it as data), ``timezone`` and
+        ``outside_posts_included``, next to the fields from before.
+
+        Posts made outside OmniSocials count unless
+        ``include_outside_posts=False``. ``tag`` (a tag id or name, or a
+        list: any of them) keeps the post numbers of the posts with that tag
+        and leaves outside posts out; account numbers stay those of the
+        whole account. An unknown tag is a ``404 tag_not_found``."""
         return await self._client.request(
             "GET",
             "/analytics/overview",
@@ -177,6 +221,8 @@ class AsyncAnalytics:
                 "start_date": start_date,
                 "end_date": end_date,
                 "tag": tag_query(tag),
+                "timezone": timezone,
+                "include_outside_posts": include_outside_posts,
             },
         )
 
