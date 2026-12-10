@@ -20,6 +20,8 @@ def _coerce_file(file: FileInput, filename: Optional[str]) -> Tuple[str, bytes]:
 
     Accepts raw bytes, a file-like object opened in binary mode, or a path.
     The content is read fully into memory so automatic retries can resend it.
+    The file is read from the path as given. Do not pass a path built from
+    untrusted user input.
     """
     if isinstance(file, (str, os.PathLike)):
         path = os.fspath(file)
@@ -101,6 +103,8 @@ class Media:
         """``POST /media/upload`` - multipart upload (max 100MB inline).
 
         ``file`` is raw bytes, a binary file-like object, or a file path.
+        The file is read from the path as given. Do not pass a path built from
+        untrusted user input.
         A PDF is split into image slides and the response is a PdfUploadResult
         (``slides`` + ``media_ids``) instead of a single ``data`` item; pass
         ``pdf_mode="document"`` to keep it as ONE item of type ``document``
@@ -285,7 +289,11 @@ class AsyncMedia:
         folder_id: Optional[str] = None,
         pdf_mode: Optional[str] = None,
     ) -> Any:
-        """``POST /media/upload`` - multipart upload (max 100MB inline)."""
+        """``POST /media/upload`` - multipart upload (max 100MB inline).
+
+        The file is read from the path as given. Do not pass a path built from
+        untrusted user input.
+        """
         upload_name, content = _coerce_file(file, filename)
         return await self._client.request(
             "POST",

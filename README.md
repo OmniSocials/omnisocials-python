@@ -293,7 +293,7 @@ client.posts.update("post_id", discord={"poll": None})
 
 ### Chained threads (X, Bluesky, Mastodon, Threads)
 
-Pass 2 to 25 `thread_parts` to publish a chained thread instead of a single tweet (each part is at most 280 characters, 25,000 for X Premium/Premium+ accounts). Bluesky, Mastodon and Threads support the same `thread_parts` shape (Threads: 2 to 25 parts, 500 characters per part, up to 10 media per part; parts after the first publish as replies to the previous part, and the Threads caption is taken from part 1):
+Pass 2 to 25 `thread_parts` to publish a chained thread instead of a single tweet (each part is at most 280 characters, 25,000 for X Premium/Premium+ accounts). Bluesky, Mastodon and Threads support the same `thread_parts` shape (Threads: 2 to 25 parts, 500 characters per part, up to 20 media per part; parts after the first publish as replies to the previous part, and the Threads caption is taken from part 1):
 
 ```python
 post = client.posts.create(
@@ -619,6 +619,57 @@ client.posts.create(
 )
 ```
 
+## Saved texts
+
+Save a first comment or a DM once under a name, and pick it again later (the Saved menu next to the field in the app). Uses the `posts:read` / `posts:write` scopes; what a key reads follows its creator's role: one that may create posts reads both kinds, one with only the inbox reads DMs, a client none.
+
+```python
+dm = client.saved_texts.create(
+    kind="dm",  # or "first_comment"
+    name="Guide DM",
+    text="Here's the guide. Tap the button below.",
+    button={"title": "Get the guide", "url": "https://example.com/guide"},  # DM only
+)
+dm_id = dm["data"]["id"]
+
+client.saved_texts.list(kind="dm")  # leave kind out for both kinds
+client.saved_texts.get(dm_id)
+client.saved_texts.update(dm_id, name="Guide")  # a field you leave out keeps its value
+client.saved_texts.update(dm_id, button=None)  # removes the button
+client.saved_texts.delete(dm_id)  # returns None (204)
+```
+
+A first comment holds 2,200 characters and a DM 1,000 (640 with a button); a longer text is refused, never cut. Using a saved text copies it: pass `text` as a channel's `first_comment` on `posts.create`, or as `actions["dm"]["text"]` of an automation with `button` as `actions["dm"]["button"]`. `AsyncOmniSocials` has the same `saved_texts` methods.
+
+## Calendar notes and manual posts
+
+A calendar note sits on a day of the calendar (`kind="note"`). A manual post (`kind="manual_post"`) is a placeholder for a post your team makes by hand in the network's own app, for a format or a network OmniSocials does not publish (a Story with a poll, a WhatsApp status). OmniSocials never publishes it: with a `time`, its maker gets a notice in the app's bell at that time, and someone marks it as posted. Uses the `posts:read` / `posts:write` scopes.
+
+```python
+manual = client.calendar_notes.create(
+    kind="manual_post",
+    title="Poll: which colour next?",
+    date="2026-12-12",
+    time="18:00",  # leave it out for the day only
+    timezone="Europe/Amsterdam",
+    channels=["instagram", "whatsapp"],  # 1 to 6
+    format="Story with a poll",
+)["data"]
+
+# What waits to be posted: its time passed and nobody marked it as posted.
+due = client.calendar_notes.list(state="due", timezone="Europe/Amsterdam")["data"]
+
+client.calendar_notes.update(
+    manual["id"],
+    posted=True,  # posted=False undoes it
+    posted_url="https://www.instagram.com/stories/omnisocials/1234567890",
+)
+client.calendar_notes.update(manual["id"], time=None)  # None sends null: the day only
+client.calendar_notes.delete(manual["id"])  # {"data": {"id": ..., "deleted": True}}
+```
+
+`list()` covers today and the next 30 days by default (`start_date`, `end_date`, at most 366 days) and filters on `kind` and `state` (`planned`, `due`, `posted`). Each answer names the `timezone` its days and times are in. On `update`, an explicit `None` clears `description`, `time`, `format` or `posted_url` and puts the default `color` back; leaving them out keeps them. A plain note can be changed or deleted only by its maker (`403 forbidden`); a manual post is the team's.
+
 ## Post tags
 
 Tags are your workspace's own labels for posts (a hook style, a format, a campaign), to filter posts and compare how each kind does. They never go to a platform. Uses the `posts:read` / `posts:write` scopes; the comparison uses `analytics:read`. A tag is `{"id", "name", "color", "created_at"}`; names are unique in the workspace (case-insensitive, max 40 characters), at most 200 tags per workspace.
@@ -822,6 +873,41 @@ draft = client.ads.drafts.create(
 # A draft spends nothing. The person checks it and starts it in OmniSocials:
 print("Check and start the ad here:", draft["review_url"])
 ```
+
+To plan the start, add `start_at` to `schedule`: a date and time with its offset (ISO 8601), at most 90 days ahead, for example `schedule={"duration_days": 7, "start_at": "2026-12-10T07:00:00-05:00"}`. The person still starts the draft in OmniSocials; from then on the networks wait for that time, and a time that has passed by then starts at once. Google and Microsoft start on that day in the ad account's time zone. On `drafts.update()` leave `start_at` out to keep the planned start, or send `"start_at": None` to remove it. The draft answers `schedule["start_at"]` in UTC, `None` when it starts as soon as the person starts it.
+
+Every new ad gets tracking tags on its link when it starts: `utm_source` (the network), `utm_medium=paid`, `utm_campaign` (the OmniSocials campaign id) and `utm_content` (the OmniSocials ad id). Your own `utm_*` on the link win, key by key; boosts and ads that already run are never tagged, and a link that would pass the network's length limit stays untagged. `tracking_tags=False` switches them off for a draft; `None` keeps the draft's choice (a new draft: on). With the tags on, upload the results your site records per ad: `client.ads.results.upload([{"day": "2026-12-01", "metric": "qualified_leads", "value": 3, "utm_content": "4812"}])` (or `ad_id`; a `utm_content` that is not one of your ad ids falls back to the row's campaign fields). `list` and `totals` take `ad_id=`, and `put_metric(key, main=True)` picks the main result.
+
+Several drafts for one task (one campaign idea in three versions, one ad per network): the first `drafts.create()` answers `batch_id` and `batch_review_url`, one page where the person checks every draft of the task and starts them together. Pass that id on the next drafts of the task, `client.ads.drafts.create(..., batch_id=draft["batch_id"])`, and hand over the one review link instead of each draft's own; only the person starts the review, in OmniSocials; an API key cannot. A `batch_id` that is not a uuid answers `400 validation_error`, an unknown one `404 batch_not_found` and a review that holds 50 drafts `409 batch_full`; a refused `batch_id` makes no draft. Only the create answer carries the two fields, and `drafts.update()` never sends `batch_id`.
+
+Several ad sets in one draft (for example two messages, each with its own daily amount): pass `ad_sets=` instead of `ads=`. Each ad set becomes its own campaign on every network of the draft, named "Autumn sale · Price" there; targeting, schedule, goal and networks are shared. A draft holds 1 to 20 ad sets of 1 to 6 ads each.
+
+```python
+tested = client.ads.drafts.create(
+    name="Autumn sale",
+    objective="traffic",
+    platforms=["meta"],
+    budget={"amount": 10, "currency": "EUR"},
+    targeting={"countries": ["NL"], "automatic_audience": True},
+    ad_sets=[
+        {
+            "name": "Price",
+            "budget_amount": 10,
+            "ads": [{"media": [{"url": "https://example.com/price.jpg", "type": "image"}], "primary_text": "30% off everything this week", "link": "https://example.com/sale"}],
+        },
+        {
+            "name": "Story",
+            "budget_amount": 15,
+            "ads": [{"media": [{"url": "https://example.com/story.jpg", "type": "image"}], "primary_text": "How Anna found her autumn coat", "link": "https://example.com/sale"}],
+        },
+    ],
+)["data"]
+# The amounts add up: 25 EUR a day on Meta.
+for ad_set in tested["ad_sets"]:
+    print(ad_set["key"], ad_set["name"], ad_set["campaign_ids"])
+```
+
+An ad set without an amount takes the draft's `budget["amount"]`, and `budget_amounts` (for example `{"tiktok": 20}`) gives it its own amount on one network. Send `ads` or `ad_sets`, not both (`400 validation_error`); an empty `ads` is left out of the body. Every draft answers `ad_sets` (`key`, `name`, `position`, `budget_amount`, `budget_amounts`, `ads`, `campaign_ids`), each entry of `campaigns` names its `set_key` and `set_name`, and `ads` stays the first set's ads. To change a draft with 2 or more ad sets, send every set again as `ad_sets=` on `drafts.update()`, each with the `key` the draft answered: a set without a known key is new, a set you leave out loses its campaigns that never started, and the flat `ads` answers `400 validation_error`. When the ad sets have different amounts, `drafts.launch()` confirms them with `confirm_budget_amounts` (campaign id to amount). Before the first campaign starts, a draft that would take an ad account past its limit a day answers `400 budget_above_account_limit` with `limit` (`per_day`, `currency`, `total`, `ad_account_id`) in the error body and nothing starts. A campaign from `ads.list()` or `ads.get()` carries `set_key`, `set_name` and `set_position`.
 
 With a key that has `ads:spend`, `client.ads.drafts.launch(draft["group_id"], confirm_budget_amount=10)` starts the draft after the person agreed to the amount; Google is skipped with code `start_in_app`. Without `ads:spend` the call answers `403 start_in_app`.
 

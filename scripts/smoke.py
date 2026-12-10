@@ -36,6 +36,13 @@ Verifies (without any network access):
   httpx.MockTransport, sync and async)
 - inbox.reply sends mention_author only when given and returns mention
   (through httpx.MockTransport, sync and async)
+- saved_texts calls send the right method, path, query and body, button=None
+  is sent as null on update and left out when not given, delete returns
+  None on a 204, and the answers come back parsed (through
+  httpx.MockTransport, sync and async)
+- calendar_notes calls send the right method, path, query and body, an
+  encoded id, time=None as null, posted=True and posted=False, and delete
+  returns the body (through httpx.MockTransport, sync and async)
 """
 
 import asyncio
@@ -105,6 +112,8 @@ EXPECTED = {
     ],
     "folders": ["list", "create", "update", "delete"],
     "hashtag_sets": ["list", "get", "create", "update", "delete"],
+    "saved_texts": ["list", "get", "create", "update", "delete"],
+    "calendar_notes": ["list", "get", "create", "update", "delete"],
     "tags": ["list", "create", "update", "delete", "apply"],
     "accounts": ["list", "get", "update"],
     "analytics": ["post", "posts", "refresh_post", "overview", "accounts", "best_times", "tags"],
@@ -129,6 +138,7 @@ EXPECTED = {
         "suggestions",
         "research_keywords",
         "keyword_metrics",
+        "second_chance",
     ],
     "webhooks": ["list", "get", "create", "update", "delete", "rotate_secret"],
     "limits": ["list"],
@@ -142,7 +152,7 @@ DRAFT_METHODS = ["defaults", "create", "get", "update", "delete", "attach_accoun
 CREATIVE_METHODS = ["types", "make", "list", "get", "delete"]
 
 # The Ads API parity sub-resources (2026-11-05): one method per route of
-# backend/routes/api/v1/adsParity.js (108 with bulk_status and duplicate).
+# backend/routes/api/v1/adsParity.js (113 with bulk_status and duplicate).
 ADS_PARITY = {
     "objects": ["tree", "get", "update", "set_status", "duplicate", "import_status", "start_import", "list_external", "get_external"],
     "campaign_ads": ["list", "add", "get", "set_status", "review"],
@@ -151,7 +161,7 @@ ADS_PARITY = {
     "audiences": ["list", "create", "get", "update", "delete", "add_members", "remove_members", "add_companies"],
     "lead_forms": ["list", "create", "get", "update", "delete", "send_test_lead"],
     "leads": ["list", "counts", "update"],
-    "conversions": ["destinations", "goals", "create_custom", "send_events"],
+    "conversions": ["destinations", "goals", "create_custom", "send_events", "send_routed", "list_routes", "set_route", "delete_route", "log"],
     "insights": ["query", "campaign", "ad", "timeline", "performance", "alerts"],
     "reports": ["list", "start", "get"],
     "rules": ["list", "create", "templates", "preview", "activity", "undo", "get", "update", "delete", "preview_saved", "runs"],
@@ -166,7 +176,7 @@ ADS_PARITY = {
     "google": ["search_terms", "recommendations", "keywords", "assets", "shared_budgets", "bid_strategies", "ad_schedule", "labels", "local_services_leads"],
 }
 ADS_PARITY_TOP = ["bulk_status", "duplicate"]
-assert sum(len(m) for m in ADS_PARITY.values()) + len(ADS_PARITY_TOP) == 108
+assert sum(len(m) for m in ADS_PARITY.values()) + len(ADS_PARITY_TOP) == 113
 
 
 def check_ads_parity_surface(ads, want_async):
@@ -517,6 +527,326 @@ def check_tags_transport():
         ok(
             stub.body() == {"link_url": "https://example.com/a", "link_title": "A"},
             "async posts.update sends link_url and link_title",
+        )
+        await async_client.aclose()
+
+    asyncio.run(run_async())
+
+
+SAVED_TEXT = {
+    "id": "12",
+    "kind": "dm",
+    "name": "Guide DM",
+    "text": "Here's the guide\nTap the button below.",
+    "button": {"title": "Get the guide", "url": "https://example.com/guide"},
+    "created_at": "2026-12-09T10:00:00.000Z",
+    "updated_at": "2026-12-09T10:00:00.000Z",
+}
+
+
+def check_saved_texts_transport():
+    print("Saved texts transport (stubbed, sync):")
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        if request.method == "GET" and request.url.path == "/v1/saved-texts":
+            return httpx.Response(200, json={"data": [SAVED_TEXT]})
+        data = dict(SAVED_TEXT)
+        if request.method == "PATCH" and json.loads(request.content).get("button", "") is None:
+            data["button"] = None
+        return httpx.Response(201 if request.method == "POST" else 200, json={"data": data})
+
+    def body():
+        return json.loads(calls[-1].content)
+
+    def path():
+        return calls[-1].url.raw_path.decode()
+
+    client = OmniSocials(api_key="omsk_test_fake", max_retries=0)
+    client._http.close()
+    client._http = httpx.Client(
+        transport=httpx.MockTransport(handler), headers=client._default_headers()
+    )
+
+    listed = client.saved_texts.list()
+    ok(
+        calls[-1].method == "GET" and path() == "/v1/saved-texts",
+        "saved_texts.list GETs /saved-texts with no query",
+    )
+    ok(listed == {"data": [SAVED_TEXT]}, "saved_texts.list returns the parsed list")
+    client.saved_texts.list(kind="first_comment")
+    ok(
+        calls[-1].url.path == "/v1/saved-texts"
+        and calls[-1].url.params == httpx.QueryParams({"kind": "first_comment"}),
+        "saved_texts.list sends kind",
+    )
+
+    one = client.saved_texts.get("12")
+    ok(
+        calls[-1].method == "GET" and path() == "/v1/saved-texts/12"
+        and one["data"]["button"]["url"] == "https://example.com/guide",
+        "saved_texts.get GETs /saved-texts/{id} and returns the button",
+    )
+
+    created = client.saved_texts.create(
+        kind="dm",
+        name="Guide DM",
+        text="Here's the guide\nTap the button below.",
+        button={"title": "Get the guide", "url": "https://example.com/guide"},
+    )
+    ok(
+        calls[-1].method == "POST" and path() == "/v1/saved-texts"
+        and body() == {
+            "kind": "dm",
+            "name": "Guide DM",
+            "text": "Here's the guide\nTap the button below.",
+            "button": {"title": "Get the guide", "url": "https://example.com/guide"},
+        },
+        "saved_texts.create POSTs kind, name, text and button",
+    )
+    ok(created["data"]["id"] == "12" and created["data"]["kind"] == "dm", "saved_texts.create returns the saved text")
+    client.saved_texts.create(kind="first_comment", name="Links", text="Links in bio")
+    ok(
+        body() == {"kind": "first_comment", "name": "Links", "text": "Links in bio"},
+        "saved_texts.create leaves button out when not given",
+    )
+
+    client.saved_texts.update("12", name="Guide")
+    ok(
+        calls[-1].method == "PATCH" and path() == "/v1/saved-texts/12" and body() == {"name": "Guide"},
+        "saved_texts.update PATCHes only the given keys (button left out)",
+    )
+    cleared = client.saved_texts.update("12", text="Here's the guide: https://example.com/guide", button=None)
+    ok(
+        body() == {"text": "Here's the guide: https://example.com/guide", "button": None},
+        "saved_texts.update(button=None) sends an explicit null (removes the button)",
+    )
+    ok(cleared["data"]["button"] is None, "saved_texts.update returns the saved text without a button")
+
+    gone = client.saved_texts.delete("12")
+    ok(
+        calls[-1].method == "DELETE" and path() == "/v1/saved-texts/12" and gone is None,
+        "saved_texts.delete DELETEs /saved-texts/{id} and returns None (204)",
+    )
+    client.close()
+
+    print("Saved texts transport (stubbed, async):")
+
+    async def run_async():
+        async_client = AsyncOmniSocials(api_key="omsk_test_fake", max_retries=0)
+        await async_client._http.aclose()
+        async_client._http = httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            headers=async_client._default_headers(),
+        )
+        res = await async_client.saved_texts.list(kind="dm")
+        ok(
+            calls[-1].url.path == "/v1/saved-texts" and calls[-1].url.params == httpx.QueryParams({"kind": "dm"})
+            and res["data"][0]["name"] == "Guide DM",
+            "async saved_texts.list sends kind and returns the list",
+        )
+        await async_client.saved_texts.get("12")
+        ok(path() == "/v1/saved-texts/12", "async saved_texts.get GETs /saved-texts/{id}")
+        await async_client.saved_texts.create(kind="first_comment", name="Links", text="Links in bio")
+        ok(
+            calls[-1].method == "POST" and body() == {"kind": "first_comment", "name": "Links", "text": "Links in bio"},
+            "async saved_texts.create POSTs the body",
+        )
+        await async_client.saved_texts.update("12", button=None)
+        ok(body() == {"button": None}, "async saved_texts.update(button=None) sends an explicit null")
+        await async_client.saved_texts.update(
+            "12", button={"title": "Read more", "url": "https://example.com/more"}
+        )
+        ok(
+            body() == {"button": {"title": "Read more", "url": "https://example.com/more"}},
+            "async saved_texts.update sends a new button",
+        )
+        gone = await async_client.saved_texts.delete("12")
+        ok(calls[-1].method == "DELETE" and gone is None, "async saved_texts.delete returns None (204)")
+        await async_client.aclose()
+
+    asyncio.run(run_async())
+
+
+class CalendarStub:
+    """Answers like /calendar/notes: the list carries the range and the zone,
+    one note carries the zone, a delete carries {id, deleted}."""
+
+    def __init__(self):
+        self.calls = []
+
+    def handler(self, request):
+        self.calls.append(request)
+        if request.method == "DELETE":
+            return httpx.Response(200, json={"data": {"id": "41", "deleted": True}})
+        if request.method == "GET" and request.url.raw_path.decode().split("?")[0] == "/v1/calendar/notes":
+            return httpx.Response(
+                200,
+                json={"data": [], "start_date": "2026-12-01", "end_date": "2026-12-31", "timezone": "Europe/Amsterdam"},
+            )
+        return httpx.Response(200, json={"data": {"id": "41", "kind": "manual_post"}, "timezone": "Europe/Amsterdam"})
+
+    def body(self):
+        content = self.calls[-1].content
+        return json.loads(content) if content else None
+
+    def path(self):
+        return self.calls[-1].url.raw_path.decode().split("?")[0]
+
+    def params(self):
+        return self.calls[-1].url.params
+
+
+MANUAL_POST = {
+    "kind": "manual_post",
+    "title": "Poll: which colour next?",
+    "date": "2026-12-12",
+    "time": "18:00",
+    "timezone": "Europe/Amsterdam",
+    "channels": ["instagram", "whatsapp"],
+    "format": "Story with a poll",
+}
+POSTED_URL = "https://www.instagram.com/stories/omnisocials/1234567890"
+
+
+def check_calendar_notes_transport():
+    print("Calendar notes (stubbed, sync):")
+    stub = CalendarStub()
+    client = OmniSocials(api_key="omsk_test_x", max_retries=0)
+    client._http.close()
+    client._http = httpx.Client(
+        transport=httpx.MockTransport(stub.handler), headers=client._default_headers()
+    )
+
+    listed = client.calendar_notes.list(
+        start_date="2026-12-01", end_date="2026-12-31", state="due", timezone="Europe/Amsterdam"
+    )
+    ok(
+        stub.calls[-1].method == "GET" and stub.path() == "/v1/calendar/notes"
+        and stub.params()
+        == httpx.QueryParams(
+            {"start_date": "2026-12-01", "end_date": "2026-12-31", "state": "due", "timezone": "Europe/Amsterdam"}
+        ),
+        "calendar_notes.list GETs /calendar/notes with only the given filters",
+    )
+    ok(
+        listed["timezone"] == "Europe/Amsterdam" and listed["end_date"] == "2026-12-31",
+        "calendar_notes.list returns the range and the zone",
+    )
+    client.calendar_notes.list()
+    ok(stub.calls[-1].url.query == b"", "calendar_notes.list() sends no query")
+    client.calendar_notes.list(kind="note")
+    ok(stub.params() == httpx.QueryParams({"kind": "note"}), "calendar_notes.list sends kind")
+
+    created = client.calendar_notes.create(**MANUAL_POST)
+    ok(
+        stub.calls[-1].method == "POST" and stub.path() == "/v1/calendar/notes"
+        and stub.body() == MANUAL_POST,
+        "calendar_notes.create POSTs /calendar/notes with the manual post",
+    )
+    ok(created["timezone"] == "Europe/Amsterdam", "calendar_notes.create returns the zone")
+    client.calendar_notes.create(title="Team offsite", date="2026-12-15")
+    ok(
+        stub.body() == {"title": "Team offsite", "date": "2026-12-15"},
+        "calendar_notes.create leaves out what is not given",
+    )
+
+    client.calendar_notes.get("n 1/x")
+    ok(
+        stub.calls[-1].method == "GET" and stub.path() == "/v1/calendar/notes/n%201%2Fx"
+        and stub.calls[-1].url.query == b"",
+        "calendar_notes.get encodes the id as one segment",
+    )
+    client.calendar_notes.get("41", timezone="America/New_York")
+    ok(
+        stub.path() == "/v1/calendar/notes/41"
+        and stub.params() == httpx.QueryParams({"timezone": "America/New_York"}),
+        "calendar_notes.get sends timezone",
+    )
+
+    client.calendar_notes.update("n 1/x", time=None)
+    ok(
+        stub.calls[-1].method == "PATCH" and stub.path() == "/v1/calendar/notes/n%201%2Fx"
+        and stub.body() == {"time": None},
+        "calendar_notes.update(time=None) sends an explicit null and nothing else",
+    )
+    client.calendar_notes.update("41", description=None, format=None, posted_url=None)
+    ok(
+        stub.body() == {"description": None, "format": None, "posted_url": None},
+        "calendar_notes.update sends null for description, format and posted_url",
+    )
+    client.calendar_notes.update("41", color=None)
+    ok(stub.body() == {"color": None}, "calendar_notes.update(color=None) sends an explicit null")
+    client.calendar_notes.update("41", posted=True, posted_url=POSTED_URL)
+    ok(
+        stub.body() == {"posted": True, "posted_url": POSTED_URL},
+        "calendar_notes.update sends posted=True with the link",
+    )
+    client.calendar_notes.update("41", posted=False)
+    ok(stub.body() == {"posted": False}, "calendar_notes.update sends posted=False")
+    client.calendar_notes.update("41", title="New title", channels=("instagram",))
+    ok(
+        stub.body() == {"title": "New title", "channels": ["instagram"]},
+        "calendar_notes.update leaves the clearable fields out when not given",
+    )
+
+    removed = client.calendar_notes.delete("n 1/x")
+    ok(
+        stub.calls[-1].method == "DELETE" and stub.path() == "/v1/calendar/notes/n%201%2Fx"
+        and removed == {"data": {"id": "41", "deleted": True}},
+        "calendar_notes.delete DELETEs the encoded id and returns the body",
+    )
+    sent = len(stub.calls)
+    for bad in ("", ".", ".."):
+        try:
+            client.calendar_notes.delete(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"FAILED: calendar_notes.delete({bad!r}) was not refused")
+    ok(len(stub.calls) == sent, "calendar_notes.delete refuses an empty, '.' or '..' id")
+    client.close()
+
+    print("Calendar notes (stubbed, async):")
+
+    async def run_async():
+        async_client = AsyncOmniSocials(api_key="omsk_test_x", max_retries=0)
+        await async_client._http.aclose()
+        async_client._http = httpx.AsyncClient(
+            transport=httpx.MockTransport(stub.handler),
+            headers=async_client._default_headers(),
+        )
+        await async_client.calendar_notes.list(state="due", timezone="UTC")
+        ok(
+            stub.path() == "/v1/calendar/notes"
+            and stub.params() == httpx.QueryParams({"state": "due", "timezone": "UTC"}),
+            "async calendar_notes.list sends state and timezone",
+        )
+        await async_client.calendar_notes.create(**MANUAL_POST)
+        ok(stub.body() == MANUAL_POST, "async calendar_notes.create sends the manual post")
+        await async_client.calendar_notes.get("n 1/x", timezone="UTC")
+        ok(
+            stub.path() == "/v1/calendar/notes/n%201%2Fx"
+            and stub.params() == httpx.QueryParams({"timezone": "UTC"}),
+            "async calendar_notes.get encodes the id and sends timezone",
+        )
+        await async_client.calendar_notes.update("n 1/x", time=None)
+        ok(
+            stub.calls[-1].method == "PATCH" and stub.path() == "/v1/calendar/notes/n%201%2Fx"
+            and stub.body() == {"time": None},
+            "async calendar_notes.update(time=None) sends an explicit null",
+        )
+        await async_client.calendar_notes.update("41", color=None)
+        ok(stub.body() == {"color": None}, "async calendar_notes.update(color=None) sends an explicit null")
+        await async_client.calendar_notes.update("41", posted=True)
+        ok(stub.body() == {"posted": True}, "async calendar_notes.update sends posted=True")
+        removed = await async_client.calendar_notes.delete("41")
+        ok(
+            stub.calls[-1].method == "DELETE" and removed["data"]["deleted"] is True,
+            "async calendar_notes.delete returns the body",
         )
         await async_client.aclose()
 
@@ -958,6 +1288,72 @@ def check_ads_transport():
     )
     ok(stub.body() == DRAFT, "ads.drafts.update sends the full body")
 
+    # schedule.start_at: a string sets the planned start, None removes it
+    # (sent as null), left out keeps it.
+    for start_at in ("2026-12-10T07:00:00-05:00", None):
+        client.ads.drafts.update("g-1", **{**DRAFT, "schedule": {"duration_days": 7, "start_at": start_at}})
+        ok(
+            stub.body()["schedule"] == {"duration_days": 7, "start_at": start_at},
+            f"ads.drafts.update sends schedule.start_at {start_at!r}",
+        )
+    client.ads.drafts.update("g-1", **{**DRAFT, "schedule": {"duration_days": 7}})
+    ok("start_at" not in stub.body()["schedule"], "ads.drafts.update leaves start_at out when not given")
+
+    # tracking_tags: False switches the utm tags off, left out keeps the choice.
+    client.ads.drafts.update("g-1", **DRAFT, tracking_tags=False)
+    ok(stub.body().get("tracking_tags") is False, "ads.drafts.update sends tracking_tags False")
+    client.ads.drafts.create(**DRAFT)
+    ok("tracking_tags" not in stub.body(), "ads.drafts.create leaves tracking_tags out when not given")
+
+    # batch_id: one review for several drafts; create sends it, update has none.
+    ok("batch_id" not in stub.body(), "ads.drafts.create leaves batch_id out when not given")
+    client.ads.drafts.create(**DRAFT, batch_id="0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b")
+    ok(
+        stub.body().get("batch_id") == "0b7d4c1e-5a2f-4e8b-9c3d-7f6a5e4d3c2b",
+        "ads.drafts.create sends batch_id",
+    )
+    try:
+        client.ads.drafts.update("g-1", **DRAFT, batch_id="x")  # type: ignore[call-arg]
+        ok(False, "ads.drafts.update takes no batch_id")
+    except TypeError:
+        ok(True, "ads.drafts.update takes no batch_id")
+
+    # ad_sets: several ad sets in one draft; an empty or missing ads is left out.
+    sets = [
+        {"name": "Price", "budget_amount": 10, "ads": DRAFT["ads"]},
+        {"name": "Story", "budget_amount": 15, "budget_amounts": {"linkedin": 25}, "ads": DRAFT["ads"]},
+    ]
+    without_ads = {k: v for k, v in DRAFT.items() if k != "ads"}
+    client.ads.drafts.create(**without_ads, ad_sets=sets)
+    ok(
+        stub.body() == {**without_ads, "ad_sets": sets},
+        "ads.drafts.create sends ad_sets and no ads",
+    )
+    client.ads.drafts.update("g-1", **{**DRAFT, "ads": []}, ad_sets=[{"key": "k-1", **sets[0]}])
+    ok(
+        "ads" not in stub.body() and stub.body()["ad_sets"] == [{"key": "k-1", **sets[0]}],
+        "ads.drafts.update sends ad_sets with the key and leaves an empty ads out",
+    )
+    client.ads.drafts.create(**DRAFT)
+    ok("ad_sets" not in stub.body(), "ads.drafts.create leaves ad_sets out when not given")
+
+    # Results per ad: ad_id on list and totals, ad rows pass through, main on a metric.
+    client.ads.results.list(ad_id="4812", from_="2026-12-01")
+    ok(
+        stub.calls[-1].url.params.get("ad_id") == "4812" and stub.path().startswith("/v1/ads/campaign-results?"),
+        "ads.results.list sends ad_id",
+    )
+    client.ads.results.totals(ad_id=4812)
+    ok(stub.calls[-1].url.params.get("ad_id") == "4812", "ads.results.totals sends ad_id")
+    rows = [
+        {"day": "2026-12-01", "metric": "qualified_leads", "value": 3, "utm_content": "4812"},
+        {"day": "2026-12-01", "metric": "qualified_leads", "value": 1, "ad_id": "4813"},
+    ]
+    client.ads.results.upload(rows)
+    ok(stub.body() == {"rows": rows}, "ads.results.upload sends ad rows as they are")
+    client.ads.results.put_metric("qualified_leads", main=True)
+    ok(stub.body() == {"main": True}, "ads.results.put_metric sends main")
+
     client.ads.drafts.launch("g-1", confirm_budget_amount=10)
     ok(
         stub.calls[-1].method == "POST" and stub.path() == "/v1/ads/drafts/g-1/launch",
@@ -1117,10 +1513,63 @@ def check_ads_transport():
         and stub.body() == {"ad_account_id": 3, "schema": ["email"], "rows": [["fake-hash-1"]]},
         "ads.audiences.remove_members sends DELETE with a body",
     )
-    client.ads.audiences.create(ad_account_id=3, name="Buyers", kind="customer_list", customer_file_source="user_provided", schema=["email"], rows=[["fake-hash-2"]])
+    client.ads.audiences.add_members("aud 1", ad_account_id=3, schema=["email"], rows=[["fake-hash-1"]], consent_confirmed=True)
     ok(
-        stub.body() == {"ad_account_id": 3, "name": "Buyers", "kind": "customer_list", "customer_file_source": "user_provided", "schema": ["email"], "rows": [["fake-hash-2"]]},
-        "ads.audiences.create sends the first members",
+        stub.calls[-1].method == "POST"
+        and stub.path() == "/v1/ads/audiences/aud%201/members"
+        and stub.body() == {"ad_account_id": 3, "schema": ["email"], "rows": [["fake-hash-1"]], "consent_confirmed": True},
+        "ads.audiences.add_members sends consent_confirmed",
+    )
+    client.ads.audiences.create(ad_account_id=3, name="Buyers", kind="customer_list", customer_file_source="user_provided", schema=["email"], rows=[["fake-hash-2"]], consent_confirmed=True)
+    ok(
+        stub.body() == {"ad_account_id": 3, "name": "Buyers", "kind": "customer_list", "customer_file_source": "user_provided", "schema": ["email"], "rows": [["fake-hash-2"]], "consent_confirmed": True},
+        "ads.audiences.create sends the first members with consent_confirmed",
+    )
+    client.ads.conversions.send_events(ad_account_id=3, destination_id="px1", events=[{"event_name": "Purchase"}])
+    ok(
+        stub.path() == "/v1/ads/conversions/events"
+        and stub.body() == {"ad_account_id": 3, "destination_id": "px1", "events": [{"event_name": "Purchase"}]},
+        "ads.conversions.send_events leaves test out when not set",
+    )
+    client.ads.conversions.send_events(ad_account_id=3, destination_id="px1", events=[{"event_name": "Purchase"}], test=True)
+    ok(
+        stub.body() == {"ad_account_id": 3, "destination_id": "px1", "events": [{"event_name": "Purchase"}], "test": True},
+        "ads.conversions.send_events sends test",
+    )
+    client.ads.conversions.send_routed(events=[{"event_name": "Purchase", "event_id": "o-1"}])
+    ok(
+        stub.calls[-1].method == "POST"
+        and stub.path() == "/v1/ads/conversions/send"
+        and stub.body() == {"events": [{"event_name": "Purchase", "event_id": "o-1"}]},
+        "ads.conversions.send_routed sends the events with no ad account and leaves test out",
+    )
+    client.ads.conversions.send_routed(events=[{"event_name": "Purchase"}], test=True)
+    ok(stub.body() == {"events": [{"event_name": "Purchase"}], "test": True}, "ads.conversions.send_routed sends test")
+    client.ads.conversions.list_routes()
+    ok(
+        stub.calls[-1].method == "GET" and stub.path() == "/v1/ads/conversions/routes",
+        "ads.conversions.list_routes reads the routes",
+    )
+    client.ads.conversions.set_route(event_name="Purchase", ad_account_id=3, destination_id="px1")
+    ok(
+        stub.calls[-1].method == "PUT"
+        and stub.path() == "/v1/ads/conversions/routes"
+        and stub.body() == {"event_name": "Purchase", "ad_account_id": 3, "destination_id": "px1"},
+        "ads.conversions.set_route leaves network_event out when not set",
+    )
+    client.ads.conversions.set_route(event_name="Purchase", ad_account_id=3, destination_id="px1", network_event="CompletePayment")
+    ok(stub.body()["network_event"] == "CompletePayment", "ads.conversions.set_route sends network_event")
+    client.ads.conversions.delete_route(42)
+    ok(
+        stub.calls[-1].method == "DELETE" and stub.path() == "/v1/ads/conversions/routes/42",
+        "ads.conversions.delete_route sends DELETE with the route id",
+    )
+    client.ads.conversions.log(limit=20, before=900)
+    ok(
+        stub.calls[-1].method == "GET"
+        and stub.calls[-1].url.path == "/v1/ads/conversions/log"
+        and stub.calls[-1].url.params == httpx.QueryParams({"limit": "20", "before": "900"}),
+        "ads.conversions.log sends limit and before in the query",
     )
     client.ads.media.delete("v9", ad_account_id=3, type="video")
     ok(
@@ -1166,6 +1615,18 @@ def check_ads_transport():
         and stub.body() == {"objective": "lead_generation", "settings": {"lead_form_id": "lf-1"}},
         "ads.update sends the objective and settings of a draft",
     )
+    client.ads.second_chance(7, ad_ids=[812, 815], daily_amount=10, keep_engagement=True)
+    ok(
+        stub.calls[-1].method == "POST"
+        and stub.path() == "/v1/ads/campaigns/7/second-chance"
+        and stub.body() == {"ad_ids": [812, 815], "daily_amount": 10, "keep_engagement": True},
+        "ads.second_chance sends the ads and the amount, and leaves start_at and duration_days out",
+    )
+    client.ads.second_chance(7, ad_ids=[812], daily_amount=12.5, start_at="2026-12-12T08:00:00Z", duration_days=7)
+    ok(
+        stub.body() == {"ad_ids": [812], "daily_amount": 12.5, "start_at": "2026-12-12T08:00:00Z", "duration_days": 7},
+        "ads.second_chance sends start_at and duration_days",
+    )
 
     stub.reset(502, 200)
     client.ads.objects.tree(3)
@@ -1194,6 +1655,17 @@ def check_ads_transport():
         ok(
             stub.calls[-1].method == "PUT" and stub.path() == "/v1/ads/drafts/g-1",
             "async ads.drafts.update PUTs /ads/drafts/{group_id}",
+        )
+        without_ads = {k: v for k, v in DRAFT.items() if k != "ads"}
+        await async_client.ads.drafts.create(**without_ads, ad_sets=[{"name": "Price", "ads": DRAFT["ads"]}])
+        ok(
+            stub.body() == {**without_ads, "ad_sets": [{"name": "Price", "ads": DRAFT["ads"]}]},
+            "async ads.drafts.create sends ad_sets and no ads",
+        )
+        await async_client.ads.drafts.update("g-1", **without_ads, ad_sets=[{"key": "k-1", "ads": DRAFT["ads"]}])
+        ok(
+            stub.body().get("ad_sets") == [{"key": "k-1", "ads": DRAFT["ads"]}] and "ads" not in stub.body(),
+            "async ads.drafts.update sends ad_sets",
         )
 
         for name, call in money_calls(async_client.ads).items():
@@ -1253,6 +1725,12 @@ ID_PATHS = [
     ("hashtag_sets", "get", "GET", "/v1/hashtag-sets/", ""),
     ("hashtag_sets", "update", "PATCH", "/v1/hashtag-sets/", ""),
     ("hashtag_sets", "delete", "DELETE", "/v1/hashtag-sets/", ""),
+    ("saved_texts", "get", "GET", "/v1/saved-texts/", ""),
+    ("saved_texts", "update", "PATCH", "/v1/saved-texts/", ""),
+    ("saved_texts", "delete", "DELETE", "/v1/saved-texts/", ""),
+    ("calendar_notes", "get", "GET", "/v1/calendar/notes/", ""),
+    ("calendar_notes", "update", "PATCH", "/v1/calendar/notes/", ""),
+    ("calendar_notes", "delete", "DELETE", "/v1/calendar/notes/", ""),
     ("media", "get", "GET", "/v1/media/", ""),
     ("media", "update", "PATCH", "/v1/media/", ""),
     ("media", "delete", "DELETE", "/v1/media/", ""),
@@ -1754,6 +2232,8 @@ if __name__ == "__main__":
     check_client_surface()
     check_construction_guards()
     check_tags_transport()
+    check_saved_texts_transport()
+    check_calendar_notes_transport()
     check_approval_transport()
     check_feature_requests_transport()
     check_ads_transport()

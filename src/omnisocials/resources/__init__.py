@@ -57,12 +57,14 @@ from .automations import AsyncAutomations, Automations
 from .feature_requests import AsyncFeatureRequests, FeatureRequests
 from .folders import AsyncFolders, Folders
 from .hashtag_sets import AsyncHashtagSets, HashtagSets
+from .calendar_notes import AsyncCalendarNotes, CalendarNotes
 from .inbox import AsyncInbox, Inbox
 from .limits import AsyncLimits, Limits
 from .locations import AsyncLocations, Locations
 from .media import AsyncMedia, Media
 from .pinterest import AsyncPinterest, Pinterest
 from .posts import AsyncPosts, Posts
+from .saved_texts import AsyncSavedTexts, SavedTexts
 from .tags import AsyncTags, Tags
 from .webhooks import AsyncWebhooks, Webhooks
 
@@ -75,6 +77,10 @@ __all__ = [
     "AsyncFolders",
     "HashtagSets",
     "AsyncHashtagSets",
+    "SavedTexts",
+    "AsyncSavedTexts",
+    "CalendarNotes",
+    "AsyncCalendarNotes",
     "Tags",
     "AsyncTags",
     "Limits",

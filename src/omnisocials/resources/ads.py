@@ -145,9 +145,12 @@ def _draft_body(
     platforms: Sequence[Union[str, Mapping[str, Any]]],
     budget: Mapping[str, Any],
     targeting: Mapping[str, Any],
-    ads: Sequence[Mapping[str, Any]],
+    ads: Optional[Sequence[Mapping[str, Any]]],
     name: Optional[str],
     schedule: Optional[Mapping[str, Any]],
+    tracking_tags: Optional[bool] = None,
+    ad_sets: Optional[Sequence[Mapping[str, Any]]] = None,
+    batch_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     return drop_none(
         {
@@ -157,7 +160,11 @@ def _draft_body(
             "budget": budget,
             "schedule": schedule,
             "targeting": targeting,
-            "ads": [*ads],
+            # An empty ads list is left out: the draft then sends ad_sets.
+            "ads": [*ads] if ads else None,
+            "ad_sets": None if ad_sets is None else [*ad_sets],
+            "tracking_tags": tracking_tags,
+            "batch_id": batch_id,
         }
     )
 
@@ -205,9 +212,12 @@ class AdDrafts:
         platforms: Sequence[Union[str, Mapping[str, Any]]],
         budget: Mapping[str, Any],
         targeting: Mapping[str, Any],
-        ads: Sequence[Mapping[str, Any]],
+        ads: Optional[Sequence[Mapping[str, Any]]] = None,
         name: Optional[str] = None,
         schedule: Optional[Mapping[str, Any]] = None,
+        tracking_tags: Optional[bool] = None,
+        ad_sets: Optional[Sequence[Mapping[str, Any]]] = None,
+        batch_id: Optional[str] = None,
     ) -> Any:
         """``POST /ads/drafts`` - save a new ad as a draft group. It needs no
         ad account and spends nothing.
@@ -217,14 +227,24 @@ class AdDrafts:
         ``conversions``, ``messages`` or ``calls`` (each network's goal in
         ``ads.capabilities()`` says what it ``needs``). ``platforms`` lists
         network keys (``meta``, ``pinterest``, ``tiktok``, ``linkedin``,
-        ``x``, ``google``, ``reddit``, ``openai``, ``microsoft``) or ``{"platform": ..., "budget_amount": ...,
+        ``x``, ``google``, ``reddit``, ``snapchat``, ``openai``, ``microsoft``) or ``{"platform": ..., "budget_amount": ...,
         "ad_account_id": ..., "settings": {...}}`` per network (``settings``:
         bidding, conversion goal, lead form, messaging, Google's ``kind``, and
         Microsoft's ``{"kind": "search", "search": {"keywords": [...],
         "negative_keywords": [...], "search_partners": False}}`` for search
         ads on Bing). ``budget`` is the daily amount per network,
         ``{"amount": 10, "currency": "EUR"}``. ``schedule`` is
-        ``{"duration_days": 7}`` (``None`` runs until it is stopped).
+        ``{"duration_days": 7}`` (``None`` runs until it is stopped), plus
+        ``"start_at"`` to plan the start: a date and time WITH its offset
+        (ISO 8601, e.g. ``"2026-12-10T07:00:00-05:00"``, at most 90 days
+        ahead; a date without a time or an offset answers
+        ``400 validation_error``). Left out keeps the draft's planned start
+        (on create: none), ``{"start_at": None}`` sends null and removes it.
+        The person still starts the draft in OmniSocials; from then on the
+        networks wait for this time, and a time that has passed by then
+        starts at once. Google and Microsoft start on that day in the ad
+        account's time zone. The draft answers ``schedule["start_at"]`` in
+        UTC, ``None`` when it starts as soon as the person starts it.
         ``targeting`` needs ``countries``; ``automatic_audience=True`` lets
         the network find the audience; ``networks={"meta": {"include":
         {...}, "exclude": {...}, "audiences": {...}}}`` adds each network's
@@ -234,9 +254,45 @@ class AdDrafts:
         ``network`` (per network extras such as ``lead_form_id``,
         ``media_ref``, ``spark_auth_code``, Google's or Microsoft's
         ``responsive_search_ad``, Microsoft's ``business_name`` and ``logo``,
-        or ChatGPT's ``context_hints``) and, on Meta,
+        Snapchat's ``brand_name``, or ChatGPT's ``context_hints``) and, on Meta,
         ``placement_media={"stories_reels": {...}}`` (an upright 9:16 file
         for Stories and Reels).
+
+        ``tracking_tags`` (default on): every new ad gets ``utm_source`` (the
+        network), ``utm_medium=paid``, ``utm_campaign`` (the OmniSocials
+        campaign id) and ``utm_content`` (the OmniSocials ad id) on its link
+        at the start, so the results your site records can be uploaded per
+        ad (``ads.results.upload()`` with ``utm_content``). Your own
+        ``utm_*`` on the link win, key by key; boosts and ads that already
+        run are never tagged, and a link that would pass the network's
+        length limit stays untagged. ``None`` leaves the key out and keeps
+        the draft's choice (a new draft: on); ``False`` switches them off.
+        The draft answers ``tracking_tags``.
+
+        ``batch_id`` (several drafts for one task): the first draft starts a
+        review and answers ``batch_id`` and ``batch_review_url``; pass that
+        ``batch_id`` on the next drafts of the same task so all of them land
+        on one review page, where the person checks every draft (the totals
+        a day per currency, the ad accounts with their caps) and starts them
+        all at once. Only a person starts a review, in OmniSocials: the API
+        cannot. Not a uuid answers ``400 validation_error``, not a review of
+        this workspace ``404 batch_not_found``, a review with 50 drafts
+        ``409 batch_full``; a refused ``batch_id`` makes no draft. Only the
+        create answers the two fields (``None`` on a server without reviews).
+
+        ``ad_sets`` (several ad sets in one draft): 1 to 20 ad sets instead of
+        ``ads``, each ``{"name": "Price", "budget_amount": 10, "ads": [...]}``
+        with optional ``key`` (a uuid the draft answered), ``name`` (at most
+        80 characters; none = "Ad set 1"), ``budget_amount`` (none = the
+        network's or the draft's amount) and ``budget_amounts`` (its own
+        amount on one network, ``{"tiktok": 20}``), and 1 to 6 ``ads`` of the
+        same shape. Each ad set becomes its own campaign on every network,
+        named "<draft> · <set>"; the amounts of all ad sets add up. Send
+        ``ads`` or ``ad_sets``: ads in both answer ``400 validation_error``.
+        The draft answers ``ad_sets`` (``key``, ``name``, ``position``,
+        ``budget_amount``, ``budget_amounts``, ``ads``, ``campaign_ids``)
+        and ``set_key`` / ``set_name`` on each of ``campaigns``; ``ads``
+        stays the first set's ads.
 
         Read ``ads.capabilities()`` first for what each network accepts. The
         answer carries ``review_url`` (the builder in the dashboard, where the
@@ -253,6 +309,9 @@ class AdDrafts:
             ads=ads,
             name=name,
             schedule=schedule,
+            tracking_tags=tracking_tags,
+            ad_sets=ad_sets,
+            batch_id=batch_id,
         )
         return self._client.request("POST", "/ads/drafts", json=body)
 
@@ -269,16 +328,21 @@ class AdDrafts:
         platforms: Sequence[Union[str, Mapping[str, Any]]],
         budget: Mapping[str, Any],
         targeting: Mapping[str, Any],
-        ads: Sequence[Mapping[str, Any]],
+        ads: Optional[Sequence[Mapping[str, Any]]] = None,
         name: Optional[str] = None,
         schedule: Optional[Mapping[str, Any]] = None,
+        tracking_tags: Optional[bool] = None,
+        ad_sets: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> Any:
         """``PUT /ads/drafts/{group_id}`` - replace the draft with the full
         body (the same fields as ``create()``). Networks that already started
         are left alone (``campaigns[].editable``). A ``budget["currency"]``
         other than the attached ad account's currency answers
-        ``400 currency_mismatch`` with ``param: "budget.currency"``. Requires
-        ``ads:write``."""
+        ``400 currency_mismatch`` with ``param: "budget.currency"``. A draft
+        with 2 or more ad sets takes them all as ``ad_sets``, each with the
+        ``key`` the draft answered: a set without a known key is new, a set
+        you leave out loses its campaigns that never started, and the flat
+        ``ads`` answers ``400 validation_error``. Requires ``ads:write``."""
         body = _draft_body(
             objective=objective,
             platforms=platforms,
@@ -287,6 +351,8 @@ class AdDrafts:
             ads=ads,
             name=name,
             schedule=schedule,
+            tracking_tags=tracking_tags,
+            ad_sets=ad_sets,
         )
         return self._client.request(
             "PUT", f"/ads/drafts/{_seg(group_id)}", json=body
@@ -938,6 +1004,7 @@ class AdAudiences:
         customer_file_source: Optional[str] = None,
         schema: Optional[Sequence[str]] = None,
         rows: Optional[Sequence[Sequence[str]]] = None,
+        consent_confirmed: Optional[bool] = None,
     ) -> Any:
         """``POST /ads/audiences`` - ``kind`` is ``customer_list``,
         ``lookalike`` (``lookalike={"source_audience_id", "country",
@@ -947,7 +1014,11 @@ class AdAudiences:
         ``partner_provided`` or ``both``) is what the person says. ``schema``
         + ``rows`` are optional first members of a customer list (Pinterest
         needs them); raw values are hashed with SHA-256 before they leave.
-        Requires ``ads:write``.
+        With ``rows``, send ``consent_confirmed=True`` only when every person
+        agreed that their data is used to show them ads, and you accept the network's customer list terms (Google: the Customer Match terms) (explicit consent
+        for people in the EU, the UK and Switzerland); without it the API
+        answers ``400 consent_confirmation_required``. Requires
+        ``ads:write``.
         """
         return self._client.request(
             "POST",
@@ -962,6 +1033,7 @@ class AdAudiences:
                     "customer_file_source": customer_file_source,
                     "schema": None if schema is None else [*schema],
                     "rows": None if rows is None else [[*row] for row in rows],
+                    "consent_confirmed": consent_confirmed,
                 }
             ),
         )
@@ -1003,21 +1075,28 @@ class AdAudiences:
         ad_account_id: Union[int, str],
         schema: Sequence[str],
         rows: Sequence[Sequence[str]],
+        consent_confirmed: Optional[bool] = None,
     ) -> Any:
         """``POST /ads/audiences/{audienceId}/members`` - add people to a
         customer list. Send the raw values: OmniSocials normalizes them and
         hashes them with SHA-256 before they leave and stores nothing. At
         most 10,000 rows. ``schema`` keys: email, phone, first_name,
         last_name, city, state, zip, country, external_id, dob_year, gender,
-        maid. Requires ``ads:write``."""
+        maid. Send ``consent_confirmed=True`` (every person agreed that
+        their data is used to show them ads, and you accept the network's customer list terms (Google: the Customer Match terms); explicit consent for people in
+        the EU, the UK and Switzerland), or the API answers
+        ``400 consent_confirmation_required``. Requires ``ads:write``."""
         return self._client.request(
             "POST",
             f"/ads/audiences/{_seg(audience_id)}/members",
-            json={
-                "ad_account_id": ad_account_id,
-                "schema": [*schema],
-                "rows": [[*row] for row in rows],
-            },
+            json=drop_none(
+                {
+                    "ad_account_id": ad_account_id,
+                    "schema": [*schema],
+                    "rows": [[*row] for row in rows],
+                    "consent_confirmed": consent_confirmed,
+                }
+            ),
         )
 
     def remove_members(
@@ -1224,9 +1303,12 @@ class AdConversions:
         destination_id: str,
         event: Optional[str] = None,
         url_contains: Optional[str] = None,
+        link_all_campaigns: Optional[bool] = None,
     ) -> Any:
         """``POST /ads/conversions/custom`` - a custom conversion (a URL rule
-        and/or an event on a pixel). Requires ``ads:write``."""
+        and/or an event on a pixel). ``link_all_campaigns`` (LinkedIn only)
+        links the new rule to every campaign of the ad account, up to 200.
+        Requires ``ads:write``."""
         return self._client.request(
             "POST",
             "/ads/conversions/custom",
@@ -1237,6 +1319,7 @@ class AdConversions:
                     "destination_id": destination_id,
                     "event": event,
                     "url_contains": url_contains,
+                    "link_all_campaigns": link_all_campaigns,
                 }
             ),
         )
@@ -1247,20 +1330,92 @@ class AdConversions:
         ad_account_id: Union[int, str],
         destination_id: str,
         events: Sequence[Mapping[str, Any]],
+        test: Optional[bool] = None,
     ) -> Any:
         """``POST /ads/conversions/events`` - up to 1,000 conversion events
         from your server. Send the raw email and phone: OmniSocials
         normalizes and SHA-256 hashes them before they leave and stores
-        nothing. Requires ``ads:write``."""
+        nothing. Pass ``consent`` and ``opt_out`` per event: an event a
+        network may not get is not sent and comes back in ``held``.
+        ``test=True`` checks the events and records none: Google and Pinterest check them on the network (``network_checked: True``
+        in the answer); Meta, TikTok, LinkedIn, X and Snapchat get nothing, only
+        OmniSocials' own checks run (``network_checked: False``). Requires
+        ``ads:write``."""
         return self._client.request(
             "POST",
             "/ads/conversions/events",
-            json={
-                "ad_account_id": ad_account_id,
-                "destination_id": destination_id,
-                "events": [*events],
-            },
+            json=drop_none(
+                {
+                    "ad_account_id": ad_account_id,
+                    "destination_id": destination_id,
+                    "events": [*events],
+                    "test": test,
+                }
+            ),
         )
+
+    def send_routed(
+        self,
+        *,
+        events: Sequence[Mapping[str, Any]],
+        test: Optional[bool] = None,
+    ) -> Any:
+        """``POST /ads/conversions/send`` - one call, every network. No ad
+        account or destination: each event goes to every network set for its
+        ``event_name`` (``set_route``), and each network gets only its own
+        click ids. The answer lists what each network did per event
+        (``deliveries``) and the names with no destination (``unrouted``).
+        Same events, hashing, holds and ``test`` as ``send_events``. Requires
+        ``ads:write``."""
+        return self._client.request(
+            "POST",
+            "/ads/conversions/send",
+            json=drop_none({"events": [*events], "test": test}),
+        )
+
+    def list_routes(self) -> Any:
+        """``GET /ads/conversions/routes`` - where each event name goes, per
+        network. Requires ``ads:read``."""
+        return self._client.request("GET", "/ads/conversions/routes")
+
+    def set_route(
+        self,
+        *,
+        event_name: str,
+        ad_account_id: Union[int, str],
+        destination_id: str,
+        network_event: Optional[str] = None,
+    ) -> Any:
+        """``PUT /ads/conversions/routes`` - send events of ``event_name`` to
+        this destination (one that ``destinations`` lists for the ad
+        account). One per name and network: a second call replaces the
+        first. ``network_event`` = the name this network gets when it
+        differs (TikTok ``CompletePayment`` for ``Purchase``). At most 100 per
+        workspace. Requires ``ads:write``."""
+        return self._client.request(
+            "PUT",
+            "/ads/conversions/routes",
+            json=drop_none(
+                {
+                    "event_name": event_name,
+                    "ad_account_id": ad_account_id,
+                    "destination_id": destination_id,
+                    "network_event": network_event,
+                }
+            ),
+        )
+
+    def delete_route(self, route_id: Union[int, str]) -> Any:
+        """``DELETE /ads/conversions/routes/{route_id}`` - stop sending that
+        name to that network. Requires ``ads:write``."""
+        return self._client.request("DELETE", f"/ads/conversions/routes/{_seg(route_id)}")
+
+    def log(self, *, limit: Optional[int] = None, before: Optional[int] = None) -> Any:
+        """``GET /ads/conversions/log`` - the events sent with
+        ``send_routed`` in the last 30 days, newest first, with what each
+        network did. No personal data is kept. Page with ``before`` =
+        ``next_before``. Requires ``ads:read``."""
+        return self._client.request("GET", "/ads/conversions/log", query={"limit": limit, "before": before})
 
 
 class AdInsights:
@@ -1627,20 +1782,34 @@ class AdResults:
         to: Optional[str] = None,
         campaign_id: Optional[Union[int, str]] = None,
         metric: Optional[str] = None,
+        ad_id: Optional[Union[int, str]] = None,
     ) -> Any:
-        """``GET /ads/campaign-results``. Requires ``ads:read``."""
+        """``GET /ads/campaign-results``. ``ad_id`` keeps the rows of one ad;
+        each row carries ``ad_id`` (a string, ``None`` for a row that counts
+        for its campaign). Requires ``ads:read``."""
         return self._client.request(
             "GET",
             "/ads/campaign-results",
-            query={"from": from_, "to": to, "campaign_id": campaign_id, "metric": metric},
+            query={
+                "from": from_,
+                "to": to,
+                "campaign_id": campaign_id,
+                "ad_id": ad_id,
+                "metric": metric,
+            },
         )
 
     def upload(self, rows: Sequence[Mapping[str, Any]]) -> Any:
         """``POST /ads/campaign-results`` - up to 5,000 rows of ``day``,
-        ``metric``, ``value`` and the campaign (``campaign_id``,
-        ``external_campaign_id`` + ``platform``, ``utm_campaign`` or
-        ``campaign_name``). Sending a day again replaces it. Requires
-        ``ads:write``."""
+        ``metric``, ``value`` and the ad or the campaign. An ad by ``ad_id``
+        (``404 not_found`` when it is not an ad of this workspace) or
+        ``utm_content`` (counts only when it is one of your ad ids, else the
+        row falls back to its campaign fields); the campaign by
+        ``campaign_id``, ``external_campaign_id`` + ``platform``,
+        ``utm_campaign`` or ``campaign_name``. The answer adds
+        ``matched_to_ads``. The names ``leads_qualified`` and ``leads_won``
+        are refused (they come from lead forms). Sending a day again
+        replaces it. Requires ``ads:write``."""
         return self._client.request("POST", "/ads/campaign-results", json={"rows": [*rows]})
 
     def totals(
@@ -1649,18 +1818,22 @@ class AdResults:
         from_: Optional[str] = None,
         to: Optional[str] = None,
         campaign_id: Optional[Union[int, str]] = None,
+        ad_id: Optional[Union[int, str]] = None,
     ) -> Any:
         """``GET /ads/campaign-results/totals`` - totals over a period, with
-        the formulas. Requires ``ads:read``."""
+        the formulas; ``ad_id`` counts one ad (the answer echoes it).
+        Requires ``ads:read``."""
         return self._client.request(
             "GET",
             "/ads/campaign-results/totals",
-            query={"from": from_, "to": to, "campaign_id": campaign_id},
+            query={"from": from_, "to": to, "campaign_id": campaign_id, "ad_id": ad_id},
         )
 
     def metrics(self) -> Any:
         """``GET /ads/campaign-results/metrics`` - your metric names and
-        formulas. Requires ``ads:read``."""
+        formulas, each with ``main`` (the main result) and ``source``
+        (``results`` or ``leads``); the two lead metrics show once the
+        workspace has a lead form. Requires ``ads:read``."""
         return self._client.request("GET", "/ads/campaign-results/metrics")
 
     def put_metric(
@@ -1670,14 +1843,17 @@ class AdResults:
         label: Optional[str] = None,
         unit: Optional[str] = None,
         formula: Optional[str] = None,
+        main: Optional[bool] = None,
     ) -> Any:
-        """``PUT /ads/campaign-results/metrics/{key}`` - name a metric or
-        define a formula (``unit`` ``number``, ``money`` or ``percent``).
-        Requires ``ads:write``."""
+        """``PUT /ads/campaign-results/metrics/{key}`` - name a metric,
+        define a formula (``unit`` ``number``, ``money`` or ``percent``) or
+        pick the main result (``main=True`` clears the flag on every other
+        metric). The lead keys take only ``label`` and ``main``. Requires
+        ``ads:write``."""
         return self._client.request(
             "PUT",
             f"/ads/campaign-results/metrics/{_seg(key)}",
-            json=drop_none({"label": label, "unit": unit, "formula": formula}),
+            json=drop_none({"label": label, "unit": unit, "formula": formula, "main": main}),
         )
 
 
@@ -2527,6 +2703,48 @@ class Ads:
             json=drop_none({"name": name}),
         )
 
+    def second_chance(
+        self,
+        campaign_id: Union[int, str],
+        *,
+        ad_ids: Sequence[Union[int, str]],
+        daily_amount: float,
+        start_at: Optional[str] = None,
+        duration_days: Optional[int] = None,
+        keep_engagement: Optional[bool] = None,
+    ) -> Any:
+        """``POST /ads/campaigns/{id}/second-chance`` - give ads that got
+        little spend a second chance: copies the picked ads (``ad_ids``, at
+        most 6; text A and text B of one ad go together) of a campaign that
+        ran into a new DRAFT with one ad set and its own ``daily_amount``
+        (major units, 10 = 10 EUR). Same network, ad account, goal, audience
+        and settings; new ids and new tracking tags. Nothing spends: the
+        draft starts like any draft (``drafts.launch`` or a person at
+        ``review_url``). Once a copy runs, the originals pause by themselves.
+        Pick the ads from ``second_chance_hint["ad_ids"]`` of ``get`` or any
+        ad of the campaign. ``start_at`` (ISO 8601) left out = as soon as the
+        draft starts; ``duration_days`` left out = the campaign's. Meta only:
+        ``keep_engagement=True`` shows the original posts, so their likes and
+        comments stay. Answers the draft (as ``drafts.get``) with
+        ``second_chance`` and ``review_url``. Errors: ``400 validation_error``
+        / ``too_many_ads``, ``404 ad_not_found``, ``409
+        already_second_chance`` / ``not_started`` /
+        ``keep_engagement_unavailable``. Requires ``ads:write`` and the
+        ``manage_ads`` permission."""
+        return self._client.request(
+            "POST",
+            f"/ads/campaigns/{_seg(campaign_id)}/second-chance",
+            json=drop_none(
+                {
+                    "ad_ids": [*ad_ids],
+                    "daily_amount": daily_amount,
+                    "start_at": start_at,
+                    "duration_days": duration_days,
+                    "keep_engagement": keep_engagement,
+                }
+            ),
+        )
+
     def delete(self, campaign_id: Union[int, str]) -> Any:
         """``DELETE /ads/campaigns/{id}`` - delete a campaign on the network
         too. A campaign that spent is archived: its spend stays in the totals.
@@ -2626,9 +2844,12 @@ class AsyncAdDrafts:
         platforms: Sequence[Union[str, Mapping[str, Any]]],
         budget: Mapping[str, Any],
         targeting: Mapping[str, Any],
-        ads: Sequence[Mapping[str, Any]],
+        ads: Optional[Sequence[Mapping[str, Any]]] = None,
         name: Optional[str] = None,
         schedule: Optional[Mapping[str, Any]] = None,
+        tracking_tags: Optional[bool] = None,
+        ad_sets: Optional[Sequence[Mapping[str, Any]]] = None,
+        batch_id: Optional[str] = None,
     ) -> Any:
         """``POST /ads/drafts`` - save a new ad as a draft group. It needs no
         ad account and spends nothing.
@@ -2638,14 +2859,24 @@ class AsyncAdDrafts:
         ``conversions``, ``messages`` or ``calls`` (each network's goal in
         ``ads.capabilities()`` says what it ``needs``). ``platforms`` lists
         network keys (``meta``, ``pinterest``, ``tiktok``, ``linkedin``,
-        ``x``, ``google``, ``reddit``, ``openai``, ``microsoft``) or ``{"platform": ..., "budget_amount": ...,
+        ``x``, ``google``, ``reddit``, ``snapchat``, ``openai``, ``microsoft``) or ``{"platform": ..., "budget_amount": ...,
         "ad_account_id": ..., "settings": {...}}`` per network (``settings``:
         bidding, conversion goal, lead form, messaging, Google's ``kind``, and
         Microsoft's ``{"kind": "search", "search": {"keywords": [...],
         "negative_keywords": [...], "search_partners": False}}`` for search
         ads on Bing). ``budget`` is the daily amount per network,
         ``{"amount": 10, "currency": "EUR"}``. ``schedule`` is
-        ``{"duration_days": 7}`` (``None`` runs until it is stopped).
+        ``{"duration_days": 7}`` (``None`` runs until it is stopped), plus
+        ``"start_at"`` to plan the start: a date and time WITH its offset
+        (ISO 8601, e.g. ``"2026-12-10T07:00:00-05:00"``, at most 90 days
+        ahead; a date without a time or an offset answers
+        ``400 validation_error``). Left out keeps the draft's planned start
+        (on create: none), ``{"start_at": None}`` sends null and removes it.
+        The person still starts the draft in OmniSocials; from then on the
+        networks wait for this time, and a time that has passed by then
+        starts at once. Google and Microsoft start on that day in the ad
+        account's time zone. The draft answers ``schedule["start_at"]`` in
+        UTC, ``None`` when it starts as soon as the person starts it.
         ``targeting`` needs ``countries``; ``automatic_audience=True`` lets
         the network find the audience; ``networks={"meta": {"include":
         {...}, "exclude": {...}, "audiences": {...}}}`` adds each network's
@@ -2655,9 +2886,45 @@ class AsyncAdDrafts:
         ``network`` (per network extras such as ``lead_form_id``,
         ``media_ref``, ``spark_auth_code``, Google's or Microsoft's
         ``responsive_search_ad``, Microsoft's ``business_name`` and ``logo``,
-        or ChatGPT's ``context_hints``) and, on Meta,
+        Snapchat's ``brand_name``, or ChatGPT's ``context_hints``) and, on Meta,
         ``placement_media={"stories_reels": {...}}`` (an upright 9:16 file
         for Stories and Reels).
+
+        ``tracking_tags`` (default on): every new ad gets ``utm_source`` (the
+        network), ``utm_medium=paid``, ``utm_campaign`` (the OmniSocials
+        campaign id) and ``utm_content`` (the OmniSocials ad id) on its link
+        at the start, so the results your site records can be uploaded per
+        ad (``ads.results.upload()`` with ``utm_content``). Your own
+        ``utm_*`` on the link win, key by key; boosts and ads that already
+        run are never tagged, and a link that would pass the network's
+        length limit stays untagged. ``None`` leaves the key out and keeps
+        the draft's choice (a new draft: on); ``False`` switches them off.
+        The draft answers ``tracking_tags``.
+
+        ``batch_id`` (several drafts for one task): the first draft starts a
+        review and answers ``batch_id`` and ``batch_review_url``; pass that
+        ``batch_id`` on the next drafts of the same task so all of them land
+        on one review page, where the person checks every draft (the totals
+        a day per currency, the ad accounts with their caps) and starts them
+        all at once. Only a person starts a review, in OmniSocials: the API
+        cannot. Not a uuid answers ``400 validation_error``, not a review of
+        this workspace ``404 batch_not_found``, a review with 50 drafts
+        ``409 batch_full``; a refused ``batch_id`` makes no draft. Only the
+        create answers the two fields (``None`` on a server without reviews).
+
+        ``ad_sets`` (several ad sets in one draft): 1 to 20 ad sets instead of
+        ``ads``, each ``{"name": "Price", "budget_amount": 10, "ads": [...]}``
+        with optional ``key`` (a uuid the draft answered), ``name`` (at most
+        80 characters; none = "Ad set 1"), ``budget_amount`` (none = the
+        network's or the draft's amount) and ``budget_amounts`` (its own
+        amount on one network, ``{"tiktok": 20}``), and 1 to 6 ``ads`` of the
+        same shape. Each ad set becomes its own campaign on every network,
+        named "<draft> · <set>"; the amounts of all ad sets add up. Send
+        ``ads`` or ``ad_sets``: ads in both answer ``400 validation_error``.
+        The draft answers ``ad_sets`` (``key``, ``name``, ``position``,
+        ``budget_amount``, ``budget_amounts``, ``ads``, ``campaign_ids``)
+        and ``set_key`` / ``set_name`` on each of ``campaigns``; ``ads``
+        stays the first set's ads.
 
         Read ``ads.capabilities()`` first for what each network accepts. The
         answer carries ``review_url`` (the builder in the dashboard, where the
@@ -2674,6 +2941,9 @@ class AsyncAdDrafts:
             ads=ads,
             name=name,
             schedule=schedule,
+            tracking_tags=tracking_tags,
+            ad_sets=ad_sets,
+            batch_id=batch_id,
         )
         return await self._client.request("POST", "/ads/drafts", json=body)
 
@@ -2690,16 +2960,21 @@ class AsyncAdDrafts:
         platforms: Sequence[Union[str, Mapping[str, Any]]],
         budget: Mapping[str, Any],
         targeting: Mapping[str, Any],
-        ads: Sequence[Mapping[str, Any]],
+        ads: Optional[Sequence[Mapping[str, Any]]] = None,
         name: Optional[str] = None,
         schedule: Optional[Mapping[str, Any]] = None,
+        tracking_tags: Optional[bool] = None,
+        ad_sets: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> Any:
         """``PUT /ads/drafts/{group_id}`` - replace the draft with the full
         body (the same fields as ``create()``). Networks that already started
         are left alone (``campaigns[].editable``). A ``budget["currency"]``
         other than the attached ad account's currency answers
-        ``400 currency_mismatch`` with ``param: "budget.currency"``. Requires
-        ``ads:write``."""
+        ``400 currency_mismatch`` with ``param: "budget.currency"``. A draft
+        with 2 or more ad sets takes them all as ``ad_sets``, each with the
+        ``key`` the draft answered: a set without a known key is new, a set
+        you leave out loses its campaigns that never started, and the flat
+        ``ads`` answers ``400 validation_error``. Requires ``ads:write``."""
         body = _draft_body(
             objective=objective,
             platforms=platforms,
@@ -2708,6 +2983,8 @@ class AsyncAdDrafts:
             ads=ads,
             name=name,
             schedule=schedule,
+            tracking_tags=tracking_tags,
+            ad_sets=ad_sets,
         )
         return await self._client.request(
             "PUT", f"/ads/drafts/{_seg(group_id)}", json=body
@@ -3288,6 +3565,7 @@ class AsyncAdAudiences:
         customer_file_source: Optional[str] = None,
         schema: Optional[Sequence[str]] = None,
         rows: Optional[Sequence[Sequence[str]]] = None,
+        consent_confirmed: Optional[bool] = None,
     ) -> Any:
         """``POST /ads/audiences`` - ``kind`` is ``customer_list``,
         ``lookalike`` (``lookalike={"source_audience_id", "country",
@@ -3297,7 +3575,11 @@ class AsyncAdAudiences:
         ``partner_provided`` or ``both``) is what the person says. ``schema``
         + ``rows`` are optional first members of a customer list (Pinterest
         needs them); raw values are hashed with SHA-256 before they leave.
-        Requires ``ads:write``.
+        With ``rows``, send ``consent_confirmed=True`` only when every person
+        agreed that their data is used to show them ads, and you accept the network's customer list terms (Google: the Customer Match terms) (explicit consent
+        for people in the EU, the UK and Switzerland); without it the API
+        answers ``400 consent_confirmation_required``. Requires
+        ``ads:write``.
         """
         return await self._client.request(
             "POST",
@@ -3312,6 +3594,7 @@ class AsyncAdAudiences:
                     "customer_file_source": customer_file_source,
                     "schema": None if schema is None else [*schema],
                     "rows": None if rows is None else [[*row] for row in rows],
+                    "consent_confirmed": consent_confirmed,
                 }
             ),
         )
@@ -3353,21 +3636,28 @@ class AsyncAdAudiences:
         ad_account_id: Union[int, str],
         schema: Sequence[str],
         rows: Sequence[Sequence[str]],
+        consent_confirmed: Optional[bool] = None,
     ) -> Any:
         """``POST /ads/audiences/{audienceId}/members`` - add people to a
         customer list. Send the raw values: OmniSocials normalizes them and
         hashes them with SHA-256 before they leave and stores nothing. At
         most 10,000 rows. ``schema`` keys: email, phone, first_name,
         last_name, city, state, zip, country, external_id, dob_year, gender,
-        maid. Requires ``ads:write``."""
+        maid. Send ``consent_confirmed=True`` (every person agreed that
+        their data is used to show them ads, and you accept the network's customer list terms (Google: the Customer Match terms); explicit consent for people in
+        the EU, the UK and Switzerland), or the API answers
+        ``400 consent_confirmation_required``. Requires ``ads:write``."""
         return await self._client.request(
             "POST",
             f"/ads/audiences/{_seg(audience_id)}/members",
-            json={
-                "ad_account_id": ad_account_id,
-                "schema": [*schema],
-                "rows": [[*row] for row in rows],
-            },
+            json=drop_none(
+                {
+                    "ad_account_id": ad_account_id,
+                    "schema": [*schema],
+                    "rows": [[*row] for row in rows],
+                    "consent_confirmed": consent_confirmed,
+                }
+            ),
         )
 
     async def remove_members(
@@ -3574,9 +3864,12 @@ class AsyncAdConversions:
         destination_id: str,
         event: Optional[str] = None,
         url_contains: Optional[str] = None,
+        link_all_campaigns: Optional[bool] = None,
     ) -> Any:
         """``POST /ads/conversions/custom`` - a custom conversion (a URL rule
-        and/or an event on a pixel). Requires ``ads:write``."""
+        and/or an event on a pixel). ``link_all_campaigns`` (LinkedIn only)
+        links the new rule to every campaign of the ad account, up to 200.
+        Requires ``ads:write``."""
         return await self._client.request(
             "POST",
             "/ads/conversions/custom",
@@ -3587,6 +3880,7 @@ class AsyncAdConversions:
                     "destination_id": destination_id,
                     "event": event,
                     "url_contains": url_contains,
+                    "link_all_campaigns": link_all_campaigns,
                 }
             ),
         )
@@ -3597,20 +3891,92 @@ class AsyncAdConversions:
         ad_account_id: Union[int, str],
         destination_id: str,
         events: Sequence[Mapping[str, Any]],
+        test: Optional[bool] = None,
     ) -> Any:
         """``POST /ads/conversions/events`` - up to 1,000 conversion events
         from your server. Send the raw email and phone: OmniSocials
         normalizes and SHA-256 hashes them before they leave and stores
-        nothing. Requires ``ads:write``."""
+        nothing. Pass ``consent`` and ``opt_out`` per event: an event a
+        network may not get is not sent and comes back in ``held``.
+        ``test=True`` checks the events and records none: Google and Pinterest check them on the network (``network_checked: True``
+        in the answer); Meta, TikTok, LinkedIn, X and Snapchat get nothing, only
+        OmniSocials' own checks run (``network_checked: False``). Requires
+        ``ads:write``."""
         return await self._client.request(
             "POST",
             "/ads/conversions/events",
-            json={
-                "ad_account_id": ad_account_id,
-                "destination_id": destination_id,
-                "events": [*events],
-            },
+            json=drop_none(
+                {
+                    "ad_account_id": ad_account_id,
+                    "destination_id": destination_id,
+                    "events": [*events],
+                    "test": test,
+                }
+            ),
         )
+
+    async def send_routed(
+        self,
+        *,
+        events: Sequence[Mapping[str, Any]],
+        test: Optional[bool] = None,
+    ) -> Any:
+        """``POST /ads/conversions/send`` - one call, every network. No ad
+        account or destination: each event goes to every network set for its
+        ``event_name`` (``set_route``), and each network gets only its own
+        click ids. The answer lists what each network did per event
+        (``deliveries``) and the names with no destination (``unrouted``).
+        Same events, hashing, holds and ``test`` as ``send_events``. Requires
+        ``ads:write``."""
+        return await self._client.request(
+            "POST",
+            "/ads/conversions/send",
+            json=drop_none({"events": [*events], "test": test}),
+        )
+
+    async def list_routes(self) -> Any:
+        """``GET /ads/conversions/routes`` - where each event name goes, per
+        network. Requires ``ads:read``."""
+        return await self._client.request("GET", "/ads/conversions/routes")
+
+    async def set_route(
+        self,
+        *,
+        event_name: str,
+        ad_account_id: Union[int, str],
+        destination_id: str,
+        network_event: Optional[str] = None,
+    ) -> Any:
+        """``PUT /ads/conversions/routes`` - send events of ``event_name`` to
+        this destination (one that ``destinations`` lists for the ad
+        account). One per name and network: a second call replaces the
+        first. ``network_event`` = the name this network gets when it
+        differs (TikTok ``CompletePayment`` for ``Purchase``). At most 100 per
+        workspace. Requires ``ads:write``."""
+        return await self._client.request(
+            "PUT",
+            "/ads/conversions/routes",
+            json=drop_none(
+                {
+                    "event_name": event_name,
+                    "ad_account_id": ad_account_id,
+                    "destination_id": destination_id,
+                    "network_event": network_event,
+                }
+            ),
+        )
+
+    async def delete_route(self, route_id: Union[int, str]) -> Any:
+        """``DELETE /ads/conversions/routes/{route_id}`` - stop sending that
+        name to that network. Requires ``ads:write``."""
+        return await self._client.request("DELETE", f"/ads/conversions/routes/{_seg(route_id)}")
+
+    async def log(self, *, limit: Optional[int] = None, before: Optional[int] = None) -> Any:
+        """``GET /ads/conversions/log`` - the events sent with
+        ``send_routed`` in the last 30 days, newest first, with what each
+        network did. No personal data is kept. Page with ``before`` =
+        ``next_before``. Requires ``ads:read``."""
+        return await self._client.request("GET", "/ads/conversions/log", query={"limit": limit, "before": before})
 
 
 class AsyncAdInsights:
@@ -3977,20 +4343,34 @@ class AsyncAdResults:
         to: Optional[str] = None,
         campaign_id: Optional[Union[int, str]] = None,
         metric: Optional[str] = None,
+        ad_id: Optional[Union[int, str]] = None,
     ) -> Any:
-        """``GET /ads/campaign-results``. Requires ``ads:read``."""
+        """``GET /ads/campaign-results``. ``ad_id`` keeps the rows of one ad;
+        each row carries ``ad_id`` (a string, ``None`` for a row that counts
+        for its campaign). Requires ``ads:read``."""
         return await self._client.request(
             "GET",
             "/ads/campaign-results",
-            query={"from": from_, "to": to, "campaign_id": campaign_id, "metric": metric},
+            query={
+                "from": from_,
+                "to": to,
+                "campaign_id": campaign_id,
+                "ad_id": ad_id,
+                "metric": metric,
+            },
         )
 
     async def upload(self, rows: Sequence[Mapping[str, Any]]) -> Any:
         """``POST /ads/campaign-results`` - up to 5,000 rows of ``day``,
-        ``metric``, ``value`` and the campaign (``campaign_id``,
-        ``external_campaign_id`` + ``platform``, ``utm_campaign`` or
-        ``campaign_name``). Sending a day again replaces it. Requires
-        ``ads:write``."""
+        ``metric``, ``value`` and the ad or the campaign. An ad by ``ad_id``
+        (``404 not_found`` when it is not an ad of this workspace) or
+        ``utm_content`` (counts only when it is one of your ad ids, else the
+        row falls back to its campaign fields); the campaign by
+        ``campaign_id``, ``external_campaign_id`` + ``platform``,
+        ``utm_campaign`` or ``campaign_name``. The answer adds
+        ``matched_to_ads``. The names ``leads_qualified`` and ``leads_won``
+        are refused (they come from lead forms). Sending a day again
+        replaces it. Requires ``ads:write``."""
         return await self._client.request("POST", "/ads/campaign-results", json={"rows": [*rows]})
 
     async def totals(
@@ -3999,18 +4379,22 @@ class AsyncAdResults:
         from_: Optional[str] = None,
         to: Optional[str] = None,
         campaign_id: Optional[Union[int, str]] = None,
+        ad_id: Optional[Union[int, str]] = None,
     ) -> Any:
         """``GET /ads/campaign-results/totals`` - totals over a period, with
-        the formulas. Requires ``ads:read``."""
+        the formulas; ``ad_id`` counts one ad (the answer echoes it).
+        Requires ``ads:read``."""
         return await self._client.request(
             "GET",
             "/ads/campaign-results/totals",
-            query={"from": from_, "to": to, "campaign_id": campaign_id},
+            query={"from": from_, "to": to, "campaign_id": campaign_id, "ad_id": ad_id},
         )
 
     async def metrics(self) -> Any:
         """``GET /ads/campaign-results/metrics`` - your metric names and
-        formulas. Requires ``ads:read``."""
+        formulas, each with ``main`` (the main result) and ``source``
+        (``results`` or ``leads``); the two lead metrics show once the
+        workspace has a lead form. Requires ``ads:read``."""
         return await self._client.request("GET", "/ads/campaign-results/metrics")
 
     async def put_metric(
@@ -4020,14 +4404,17 @@ class AsyncAdResults:
         label: Optional[str] = None,
         unit: Optional[str] = None,
         formula: Optional[str] = None,
+        main: Optional[bool] = None,
     ) -> Any:
-        """``PUT /ads/campaign-results/metrics/{key}`` - name a metric or
-        define a formula (``unit`` ``number``, ``money`` or ``percent``).
-        Requires ``ads:write``."""
+        """``PUT /ads/campaign-results/metrics/{key}`` - name a metric,
+        define a formula (``unit`` ``number``, ``money`` or ``percent``) or
+        pick the main result (``main=True`` clears the flag on every other
+        metric). The lead keys take only ``label`` and ``main``. Requires
+        ``ads:write``."""
         return await self._client.request(
             "PUT",
             f"/ads/campaign-results/metrics/{_seg(key)}",
-            json=drop_none({"label": label, "unit": unit, "formula": formula}),
+            json=drop_none({"label": label, "unit": unit, "formula": formula, "main": main}),
         )
 
 
@@ -4875,6 +5262,48 @@ class AsyncAds:
             "POST",
             f"/ads/campaigns/{_seg(campaign_id)}/duplicate",
             json=drop_none({"name": name}),
+        )
+
+    async def second_chance(
+        self,
+        campaign_id: Union[int, str],
+        *,
+        ad_ids: Sequence[Union[int, str]],
+        daily_amount: float,
+        start_at: Optional[str] = None,
+        duration_days: Optional[int] = None,
+        keep_engagement: Optional[bool] = None,
+    ) -> Any:
+        """``POST /ads/campaigns/{id}/second-chance`` - give ads that got
+        little spend a second chance: copies the picked ads (``ad_ids``, at
+        most 6; text A and text B of one ad go together) of a campaign that
+        ran into a new DRAFT with one ad set and its own ``daily_amount``
+        (major units, 10 = 10 EUR). Same network, ad account, goal, audience
+        and settings; new ids and new tracking tags. Nothing spends: the
+        draft starts like any draft (``drafts.launch`` or a person at
+        ``review_url``). Once a copy runs, the originals pause by themselves.
+        Pick the ads from ``second_chance_hint["ad_ids"]`` of ``get`` or any
+        ad of the campaign. ``start_at`` (ISO 8601) left out = as soon as the
+        draft starts; ``duration_days`` left out = the campaign's. Meta only:
+        ``keep_engagement=True`` shows the original posts, so their likes and
+        comments stay. Answers the draft (as ``drafts.get``) with
+        ``second_chance`` and ``review_url``. Errors: ``400 validation_error``
+        / ``too_many_ads``, ``404 ad_not_found``, ``409
+        already_second_chance`` / ``not_started`` /
+        ``keep_engagement_unavailable``. Requires ``ads:write`` and the
+        ``manage_ads`` permission."""
+        return await self._client.request(
+            "POST",
+            f"/ads/campaigns/{_seg(campaign_id)}/second-chance",
+            json=drop_none(
+                {
+                    "ad_ids": [*ad_ids],
+                    "daily_amount": daily_amount,
+                    "start_at": start_at,
+                    "duration_days": duration_days,
+                    "keep_engagement": keep_engagement,
+                }
+            ),
         )
 
     async def delete(self, campaign_id: Union[int, str]) -> Any:

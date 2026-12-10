@@ -190,9 +190,9 @@ class Automations:
         one goes out as it is), and a link in the DM text itself is never
         rewritten or counted. X has no
         buttons in DMs: a button there is a ``400 dm_button_not_supported``
-        (``None`` is fine). A post's ``comment_dm_automation`` takes no
-        button: set it here or with ``update`` (a later post update keeps a
-        stored one). The response carries ``actions["dm"]["button"]``
+        (``None`` is fine). A post's ``comment_dm_automation`` takes the
+        same button (a post update without it keeps the stored one, ``None``
+        removes it). The response carries ``actions["dm"]["button"]``
         (``None`` when there is none) and the stats ``linked`` (answers
         with a counted button), ``clicked`` (first taps), ``follow_up_clicks``
         (follow-up taps) and ``answered`` (people who wrote back within 7
@@ -570,9 +570,9 @@ class AsyncAutomations:
         one goes out as it is), and a link in the DM text itself is never
         rewritten or counted. X has no
         buttons in DMs: a button there is a ``400 dm_button_not_supported``
-        (``None`` is fine). A post's ``comment_dm_automation`` takes no
-        button: set it here or with ``update`` (a later post update keeps a
-        stored one). The response carries ``actions["dm"]["button"]``
+        (``None`` is fine). A post's ``comment_dm_automation`` takes the
+        same button (a post update without it keeps the stored one, ``None``
+        removes it). The response carries ``actions["dm"]["button"]``
         (``None`` when there is none) and the stats ``linked`` (answers
         with a counted button), ``clicked`` (first taps), ``follow_up_clicks``
         (follow-up taps) and ``answered`` (people who wrote back within 7

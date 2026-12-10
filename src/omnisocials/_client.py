@@ -31,6 +31,7 @@ from .resources.automations import AsyncAutomations, Automations
 from .resources.feature_requests import AsyncFeatureRequests, FeatureRequests
 from .resources.folders import AsyncFolders, Folders
 from .resources.hashtag_sets import AsyncHashtagSets, HashtagSets
+from .resources.calendar_notes import AsyncCalendarNotes, CalendarNotes
 from .resources.approval_workflows import ApprovalWorkflows, AsyncApprovalWorkflows
 from .resources.inbox import AsyncInbox, Inbox
 from .resources.limits import AsyncLimits, Limits
@@ -38,12 +39,13 @@ from .resources.locations import AsyncLocations, Locations
 from .resources.media import AsyncMedia, Media
 from .resources.pinterest import AsyncPinterest, Pinterest
 from .resources.posts import AsyncPosts, Posts
+from .resources.saved_texts import AsyncSavedTexts, SavedTexts
 from .resources.tags import AsyncTags, Tags
 from .resources.webhooks import AsyncWebhooks, Webhooks
 
 __all__ = ["OmniSocials", "AsyncOmniSocials", "NOT_GIVEN", "NotGiven"]
 
-VERSION = "0.23.0"
+VERSION = "0.24.0"
 DEFAULT_BASE_URL = "https://api.omnisocials.com/v1"
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_MAX_RETRIES = 2
@@ -236,6 +238,8 @@ class OmniSocials(_BaseClient):
         self.media = Media(self)
         self.folders = Folders(self)
         self.hashtag_sets = HashtagSets(self)
+        self.saved_texts = SavedTexts(self)
+        self.calendar_notes = CalendarNotes(self)
         self.tags = Tags(self)
         self.approval_workflows = ApprovalWorkflows(self)
         self.accounts = Accounts(self)
@@ -339,6 +343,8 @@ class AsyncOmniSocials(_BaseClient):
         self.media = AsyncMedia(self)
         self.folders = AsyncFolders(self)
         self.hashtag_sets = AsyncHashtagSets(self)
+        self.saved_texts = AsyncSavedTexts(self)
+        self.calendar_notes = AsyncCalendarNotes(self)
         self.tags = AsyncTags(self)
         self.approval_workflows = AsyncApprovalWorkflows(self)
         self.accounts = AsyncAccounts(self)
