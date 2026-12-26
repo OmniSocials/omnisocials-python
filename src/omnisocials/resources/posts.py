@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Sequence, Union
 
-from .._utils import NOT_GIVEN, NotGiven, drop_none, join_list, path_segment
+from .._utils import IDEMPOTENT, NOT_GIVEN, NotGiven, drop_none, join_list, path_segment
 from .tags import TagFilter, TagRef, tag_query
 
 if TYPE_CHECKING:
@@ -479,7 +479,7 @@ class Posts:
             comment_dm_automation=comment_dm_automation,
             tags=tags,
         )
-        return self._client.request("POST", "/posts/create", json=body)
+        return self._client.request("POST", "/posts/create", json=body, retry=IDEMPOTENT)
 
     def create_and_publish(
         self,
@@ -567,7 +567,9 @@ class Posts:
             comment_dm_automation=comment_dm_automation,
             tags=tags,
         )
-        return self._client.request("POST", "/posts/create-and-publish", json=body)
+        return self._client.request(
+            "POST", "/posts/create-and-publish", json=body, retry=IDEMPOTENT
+        )
 
     def update(
         self,
@@ -738,7 +740,9 @@ class Posts:
         it publishes only after a new review (create it again with
         ``approval_workflow_id``).
         """
-        return self._client.request("POST", f"/posts/{path_segment(post_id)}/publish")
+        return self._client.request(
+            "POST", f"/posts/{path_segment(post_id)}/publish", retry=IDEMPOTENT
+        )
 
     def retry(self, post_id: str) -> Any:
         """``POST /posts/{id}/retry`` - retry the failed platforms of a
@@ -1102,7 +1106,7 @@ class AsyncPosts:
             comment_dm_automation=comment_dm_automation,
             tags=tags,
         )
-        return await self._client.request("POST", "/posts/create", json=body)
+        return await self._client.request("POST", "/posts/create", json=body, retry=IDEMPOTENT)
 
     async def create_and_publish(
         self,
@@ -1191,7 +1195,7 @@ class AsyncPosts:
             tags=tags,
         )
         return await self._client.request(
-            "POST", "/posts/create-and-publish", json=body
+            "POST", "/posts/create-and-publish", json=body, retry=IDEMPOTENT
         )
 
     async def update(
@@ -1362,7 +1366,9 @@ class AsyncPosts:
         it publishes only after a new review (create it again with
         ``approval_workflow_id``).
         """
-        return await self._client.request("POST", f"/posts/{path_segment(post_id)}/publish")
+        return await self._client.request(
+            "POST", f"/posts/{path_segment(post_id)}/publish", retry=IDEMPOTENT
+        )
 
     async def retry(self, post_id: str) -> Any:
         """``POST /posts/{id}/retry`` - retry the failed platforms of a

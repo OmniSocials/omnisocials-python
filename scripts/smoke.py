@@ -43,6 +43,9 @@ Verifies (without any network access):
 - calendar_notes calls send the right method, path, query and body, an
   encoded id, time=None as null, posted=True and posted=False, and delete
   returns the body (through httpx.MockTransport, sync and async)
+- posts.create, create_and_publish and publish send one Idempotency-Key on
+  every attempt, wait for the answer of a first attempt that still runs and
+  are not sent again after a 500 (through httpx.MockTransport, sync and async)
 """
 
 import asyncio
@@ -53,6 +56,8 @@ import json
 import os
 import sys
 import time
+import uuid
+from unittest import mock
 
 import httpx
 
@@ -2228,6 +2233,121 @@ def check_post_results():
     asyncio.run(run_async())
 
 
+def check_no_double_post():
+    """posts.create, create_and_publish and publish send one Idempotency-Key on
+    every attempt, so a retry after a timeout gets the answer of the first
+    attempt and a slow post is never sent out twice."""
+    print("A slow post is never sent out twice (stubbed, sync and async):")
+    done = httpx.Response(201, json={"data": {"id": "9001", "status": "scheduled"}})
+
+    def failed(status, code, headers=None):
+        return httpx.Response(status, json={"error": {"code": code, "message": code}}, headers=headers)
+
+    running = failed(409, "idempotency_in_progress", {"Retry-After": "5"})
+    keys = []
+    waits = []
+    answers = []
+
+    def script(*list_):
+        """Answer the next requests with these; the last one repeats."""
+        keys.clear()
+        waits.clear()
+        answers[:] = list_
+
+    def handler(request):
+        keys.append(request.headers.get("Idempotency-Key"))
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if answer == "lost":
+            raise httpx.ReadTimeout("no answer in time", request=request)
+        return httpx.Response(answer.status_code, content=answer.content, headers=answer.headers)
+
+    async def fake_sleep(seconds):
+        waits.append(seconds)
+
+    def is_uuid4(value):
+        try:
+            return uuid.UUID(value).version == 4 and str(uuid.UUID(value)) == value
+        except (AttributeError, TypeError, ValueError):
+            return False
+
+    def scenario(label, call):
+        """``call(name)`` runs one post call and returns its answer or error."""
+        for name in ("create", "create_and_publish", "publish"):
+            script("lost", failed(503, "storage_unavailable"), done)
+            result = call(name)
+            ok(result == done.json(), f"{label}posts.{name} succeeds after a timeout and a 503")
+            ok(is_uuid4(keys[0]), f"{label}posts.{name} sends an Idempotency-Key")
+            ok(len(keys) == 3 and len(set(keys)) == 1, f"{label}posts.{name} sends the same key on every attempt")
+            first_key = keys[0]
+            script(done)
+            call(name)
+            ok(keys[0] != first_key, f"{label}the next posts.{name} gets its own key")
+
+            # The first attempt still runs: asking for its answer is no retry.
+            script("lost", running, running, running, running, done)
+            ok(call(name) == done.json(), f"{label}posts.{name} gets the answer of the first attempt")
+            ok(waits[1:] == [5.0] * 4 and len(set(keys)) == 1, f"{label}posts.{name} waits as long as Retry-After says")
+
+            script("lost", running)
+            err = call(name)
+            ok(
+                isinstance(err, APIError) and err.code == "idempotency_in_progress" and sum(waits[1:]) == 120,
+                f"{label}posts.{name} raises the 409 after two minutes",
+            )
+
+            # The post can be saved when a 500 comes back, and the API keeps no key for it.
+            script(failed(500, "internal_error"))
+            ok(isinstance(call(name), ServerError) and len(keys) == 1, f"{label}posts.{name} is not sent again after a 500")
+            script(failed(409, "media_processing", {"Retry-After": "5"}))
+            err = call(name)
+            ok(err.code == "media_processing" and len(keys) == 1, f"{label}another 409 on posts.{name} is not sent again")
+
+        # Every other call stays as it was: no key, and a 500 is retried.
+        script(failed(500, "internal_error"), done)
+        call("update")
+        ok(keys == [None, None], f"{label}posts.update sends no key and is retried after a 500")
+
+    def run(posts, name):
+        if name == "publish":
+            return posts.publish("9001")
+        if name == "update":
+            return posts.update("9001", content="Hello again")
+        return getattr(posts, name)(content="Hello", channels=["instagram"])
+
+    client = OmniSocials(api_key="omsk_test_x", max_retries=2)
+    client._http.close()
+    client._http = httpx.Client(transport=httpx.MockTransport(handler), headers=client._default_headers())
+
+    def call_sync(name):
+        try:
+            return run(client.posts, name)
+        except OmniSocialsError as err:
+            return err
+
+    with mock.patch.object(time, "sleep", waits.append):
+        scenario("", call_sync)
+    client.close()
+
+    def call_async(name):
+        async def one():
+            async_client = AsyncOmniSocials(api_key="omsk_test_x", max_retries=2)
+            await async_client._http.aclose()
+            async_client._http = httpx.AsyncClient(
+                transport=httpx.MockTransport(handler), headers=async_client._default_headers()
+            )
+            try:
+                return await run(async_client.posts, name)
+            except OmniSocialsError as err:
+                return err
+            finally:
+                await async_client.aclose()
+
+        return asyncio.run(one())
+
+    with mock.patch.object(asyncio, "sleep", fake_sleep):
+        scenario("async ", call_async)
+
+
 if __name__ == "__main__":
     check_client_surface()
     check_construction_guards()
@@ -2242,5 +2362,6 @@ if __name__ == "__main__":
     check_inbox_reply_mention()
     check_automation_results()
     check_post_results()
+    check_no_double_post()
     check_webhook_verification()
     print(f"\nAll {CHECKS} checks passed.")

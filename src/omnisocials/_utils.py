@@ -8,6 +8,7 @@ from urllib.parse import quote
 __all__ = [
     "NotGiven",
     "NOT_GIVEN",
+    "IDEMPOTENT",
     "RATE_LIMIT_ONLY",
     "check_path",
     "drop_none",
@@ -44,6 +45,12 @@ NOT_GIVEN = NotGiven()
 # start ad spend uses it: after a 5xx, a timeout or a lost connection the first
 # attempt may have gone through, so it is never sent again.
 RATE_LIMIT_ONLY = "rate_limit"
+
+# ``request(..., retry=IDEMPOTENT)``: send one ``Idempotency-Key`` on every
+# attempt, so a retry gets the answer of the first attempt and nothing is made
+# twice. The calls that create or publish a post use it. A 500 is not retried:
+# the post may be saved, and the API keeps no key for an error answer.
+IDEMPOTENT = "idempotent"
 
 
 def drop_none(mapping: Mapping[str, Any]) -> Dict[str, Any]:

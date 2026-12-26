@@ -7,6 +7,7 @@ import email.utils
 import os
 import random
 import time
+import uuid
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 import httpx
@@ -21,7 +22,7 @@ from ._errors import (
     ServerError,
     ValidationError,
 )
-from ._utils import NOT_GIVEN, RATE_LIMIT_ONLY, NotGiven, check_path
+from ._utils import IDEMPOTENT, NOT_GIVEN, RATE_LIMIT_ONLY, NotGiven, check_path
 from .resources.accounts import Accounts, AsyncAccounts
 from .resources.ads import Ads, AsyncAds
 from .resources.analytics import Analytics, AsyncAnalytics
@@ -45,7 +46,7 @@ from .resources.webhooks import AsyncWebhooks, Webhooks
 
 __all__ = ["OmniSocials", "AsyncOmniSocials", "NOT_GIVEN", "NotGiven"]
 
-VERSION = "0.24.0"
+VERSION = "0.24.1"
 DEFAULT_BASE_URL = "https://api.omnisocials.com/v1"
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_MAX_RETRIES = 2
@@ -54,6 +55,8 @@ USER_AGENT = f"omnisocials-python/{VERSION}"
 # Statuses that are retried automatically (alongside connection errors).
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 _MAX_BACKOFF_SECONDS = 8.0
+# How long a call waits, in total, for the answer of its first attempt.
+_MAX_IN_PROGRESS_WAIT_SECONDS = 120.0
 
 
 def _serialize_query(params: Optional[Mapping[str, Any]]) -> Optional[Dict[str, str]]:
@@ -147,6 +150,32 @@ def _backoff_delay(attempt: int, retry_after: Optional[float]) -> float:
     return delay * (0.75 + random.random() * 0.5)
 
 
+def _idempotency_headers(retry: Optional[str]) -> Optional[Dict[str, str]]:
+    """One ``Idempotency-Key`` for every attempt of a call that uses it."""
+    return {"Idempotency-Key": str(uuid.uuid4())} if retry == IDEMPOTENT else None
+
+
+def _in_progress_wait(
+    response: httpx.Response, retry: Optional[str], waited: float
+) -> Optional[float]:
+    """Seconds to wait before asking for the answer of a first attempt that
+    still runs (409 ``idempotency_in_progress``), or None for any other answer
+    and once the wait is used up. Not a retry, so it does not count as one."""
+    if (
+        retry != IDEMPOTENT
+        or response.status_code != 409
+        or waited >= _MAX_IN_PROGRESS_WAIT_SECONDS
+    ):
+        return None
+    body = _parse_body(response)
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict) or error.get("code") != "idempotency_in_progress":
+        return None
+    retry_after = _parse_retry_after(response, body)
+    wait = min(max(5.0 if retry_after is None else retry_after, 1.0), 30.0)
+    return min(wait, _MAX_IN_PROGRESS_WAIT_SECONDS - waited)
+
+
 class _BaseClient:
     def __init__(
         self,
@@ -197,6 +226,7 @@ class _BaseClient:
         if status == 429 or (
             retry != RATE_LIMIT_ONLY
             and (status in _RETRY_STATUSES or status >= 500)
+            and not (retry == IDEMPOTENT and status == 500)
         ):
             return True, _parse_retry_after(response, _parse_body(response))
         return False, None
@@ -279,30 +309,42 @@ class OmniSocials(_BaseClient):
     ) -> Any:
         url = self._build_url(path)
         params = _serialize_query(query)
+        headers = _idempotency_headers(retry)
 
-        last_exc: Optional[Exception] = None
-        for attempt in range(self.max_retries + 1):
+        attempt = 0
+        waited = 0.0
+        while True:
             try:
                 response = self._http.request(
-                    method, url, params=params, json=json, files=files, data=data
+                    method,
+                    url,
+                    params=params,
+                    json=json,
+                    files=files,
+                    data=data,
+                    headers=headers,
                 )
             except httpx.TransportError as exc:
-                last_exc = exc
                 # Not sent again when the call may have started ad spend.
                 if retry == RATE_LIMIT_ONLY or attempt >= self.max_retries:
-                    break
+                    raise APIConnectionError(
+                        f"Connection error while requesting {method} {url}: {exc}"
+                    ) from exc
                 time.sleep(_backoff_delay(attempt, None))
+                attempt += 1
                 continue
 
             should_retry, retry_after = self._should_retry(response, retry)
             if should_retry and attempt < self.max_retries:
                 time.sleep(_backoff_delay(attempt, retry_after))
+                attempt += 1
+                continue
+            wait = _in_progress_wait(response, retry, waited)
+            if wait is not None:
+                time.sleep(wait)
+                waited += wait
                 continue
             return self._handle_response(response)
-
-        raise APIConnectionError(
-            f"Connection error while requesting {method} {url}: {last_exc}"
-        ) from last_exc
 
     # -- misc --------------------------------------------------------------
     def health(self) -> Any:
@@ -387,30 +429,42 @@ class AsyncOmniSocials(_BaseClient):
     ) -> Any:
         url = self._build_url(path)
         params = _serialize_query(query)
+        headers = _idempotency_headers(retry)
 
-        last_exc: Optional[Exception] = None
-        for attempt in range(self.max_retries + 1):
+        attempt = 0
+        waited = 0.0
+        while True:
             try:
                 response = await self._http.request(
-                    method, url, params=params, json=json, files=files, data=data
+                    method,
+                    url,
+                    params=params,
+                    json=json,
+                    files=files,
+                    data=data,
+                    headers=headers,
                 )
             except httpx.TransportError as exc:
-                last_exc = exc
                 # Not sent again when the call may have started ad spend.
                 if retry == RATE_LIMIT_ONLY or attempt >= self.max_retries:
-                    break
+                    raise APIConnectionError(
+                        f"Connection error while requesting {method} {url}: {exc}"
+                    ) from exc
                 await asyncio.sleep(_backoff_delay(attempt, None))
+                attempt += 1
                 continue
 
             should_retry, retry_after = self._should_retry(response, retry)
             if should_retry and attempt < self.max_retries:
                 await asyncio.sleep(_backoff_delay(attempt, retry_after))
+                attempt += 1
+                continue
+            wait = _in_progress_wait(response, retry, waited)
+            if wait is not None:
+                await asyncio.sleep(wait)
+                waited += wait
                 continue
             return self._handle_response(response)
-
-        raise APIConnectionError(
-            f"Connection error while requesting {method} {url}: {last_exc}"
-        ) from last_exc
 
     # -- misc --------------------------------------------------------------
     async def health(self) -> Any:
