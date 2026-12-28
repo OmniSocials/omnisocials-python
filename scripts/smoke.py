@@ -464,6 +464,13 @@ def check_tags_transport():
         == httpx.QueryParams({"period": "7d", "timezone": "Europe/Amsterdam", "include_outside_posts": "false"}),
         "analytics.overview sends timezone and include_outside_posts=false",
     )
+    client.analytics.overview(exclude_channels=["x", "linkedin_page"])
+    ok(
+        stub.calls[-1].url.params == httpx.QueryParams({"exclude_channels": "x,linkedin_page"}),
+        "analytics.overview joins exclude_channels with commas",
+    )
+    client.analytics.overview(exclude_channels=[])
+    ok(not stub.calls[-1].url.params, "analytics.overview sends no empty exclude_channels")
 
     client.posts.create(content="Hi", tags=["Question", 7])
     ok(stub.body() == {"content": "Hi", "tags": ["Question", 7]}, "posts.create sends tags")
@@ -526,6 +533,11 @@ def check_tags_transport():
         ok(
             stub.calls[-1].url.params == httpx.QueryParams({"timezone": "UTC", "include_outside_posts": "true"}),
             "async analytics.overview sends timezone and include_outside_posts",
+        )
+        await async_client.analytics.overview(exclude_channels="x")
+        ok(
+            stub.calls[-1].url.params == httpx.QueryParams({"exclude_channels": "x"}),
+            "async analytics.overview sends exclude_channels",
         )
         await async_client.posts.update("55", tags=[])
         ok(stub.body() == {"tags": []}, "async posts.update sends tags=[]")

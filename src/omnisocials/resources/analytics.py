@@ -67,6 +67,7 @@ class Analytics:
         tag: Optional[TagFilter] = None,
         timezone: Optional[str] = None,
         include_outside_posts: Optional[bool] = None,
+        exclude_channels: Union[str, Sequence[str], None] = None,
     ) -> Any:
         """``GET /analytics/overview`` - the numbers of the Analytics page.
 
@@ -87,7 +88,13 @@ class Analytics:
         ``include_outside_posts=False``. ``tag`` (a tag id or name, or a
         list: any of them) keeps the post numbers of the posts with that tag
         and leaves outside posts out; account numbers stay those of the
-        whole account. An unknown tag is a ``404 tag_not_found``."""
+        whole account. An unknown tag is a ``404 tag_not_found``.
+
+        ``exclude_channels`` (a name or a list, such as ``["x"]``) leaves
+        channels out of every number, followers included. An unknown name is
+        a ``400 invalid_channel``, leaving out every connected channel a
+        ``400 no_channels_left``. ``channels`` and ``excluded_channels`` in
+        ``data`` say which channels count."""
         return self._client.request(
             "GET",
             "/analytics/overview",
@@ -98,6 +105,7 @@ class Analytics:
                 "tag": tag_query(tag),
                 "timezone": timezone,
                 "include_outside_posts": include_outside_posts,
+                "exclude_channels": join_list(exclude_channels) or None,
             },
         )
 
@@ -192,6 +200,7 @@ class AsyncAnalytics:
         tag: Optional[TagFilter] = None,
         timezone: Optional[str] = None,
         include_outside_posts: Optional[bool] = None,
+        exclude_channels: Union[str, Sequence[str], None] = None,
     ) -> Any:
         """``GET /analytics/overview`` - the numbers of the Analytics page.
 
@@ -212,7 +221,13 @@ class AsyncAnalytics:
         ``include_outside_posts=False``. ``tag`` (a tag id or name, or a
         list: any of them) keeps the post numbers of the posts with that tag
         and leaves outside posts out; account numbers stay those of the
-        whole account. An unknown tag is a ``404 tag_not_found``."""
+        whole account. An unknown tag is a ``404 tag_not_found``.
+
+        ``exclude_channels`` (a name or a list, such as ``["x"]``) leaves
+        channels out of every number, followers included. An unknown name is
+        a ``400 invalid_channel``, leaving out every connected channel a
+        ``400 no_channels_left``. ``channels`` and ``excluded_channels`` in
+        ``data`` say which channels count."""
         return await self._client.request(
             "GET",
             "/analytics/overview",
@@ -223,6 +238,7 @@ class AsyncAnalytics:
                 "tag": tag_query(tag),
                 "timezone": timezone,
                 "include_outside_posts": include_outside_posts,
+                "exclude_channels": join_list(exclude_channels) or None,
             },
         )
 
