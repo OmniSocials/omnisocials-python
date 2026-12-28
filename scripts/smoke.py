@@ -124,6 +124,7 @@ EXPECTED = {
     "analytics": ["post", "posts", "refresh_post", "overview", "accounts", "best_times", "tags"],
     "credits": ["get"],
     "locations": ["search", "validate"],
+    "instagram": ["lookup"],
     "pinterest": ["list_products", "validate_product"],
     "automations": ["list", "get", "create", "update", "delete", "list_events", "results", "event_story"],
     "ads": [

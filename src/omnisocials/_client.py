@@ -28,6 +28,7 @@ from .resources.ads import Ads, AsyncAds
 from .resources.analytics import Analytics, AsyncAnalytics
 from .resources.credits import AsyncCredits, Credits
 from .resources.audio import AsyncAudio, Audio
+from .resources.instagram import AsyncInstagram, Instagram
 from .resources.automations import AsyncAutomations, Automations
 from .resources.feature_requests import AsyncFeatureRequests, FeatureRequests
 from .resources.folders import AsyncFolders, Folders
@@ -46,7 +47,7 @@ from .resources.webhooks import AsyncWebhooks, Webhooks
 
 __all__ = ["OmniSocials", "AsyncOmniSocials", "NOT_GIVEN", "NotGiven"]
 
-VERSION = "0.24.1"
+VERSION = "0.25.0"
 DEFAULT_BASE_URL = "https://api.omnisocials.com/v1"
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_MAX_RETRIES = 2
@@ -277,6 +278,7 @@ class OmniSocials(_BaseClient):
         self.credits = Credits(self)
         self.locations = Locations(self)
         self.audio = Audio(self)
+        self.instagram = Instagram(self)
         self.pinterest = Pinterest(self)
         self.automations = Automations(self)
         self.ads = Ads(self)
@@ -394,6 +396,7 @@ class AsyncOmniSocials(_BaseClient):
         self.credits = AsyncCredits(self)
         self.locations = AsyncLocations(self)
         self.audio = AsyncAudio(self)
+        self.instagram = AsyncInstagram(self)
         self.pinterest = AsyncPinterest(self)
         self.automations = AsyncAutomations(self)
         self.ads = AsyncAds(self)

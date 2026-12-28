@@ -53,6 +53,7 @@ from .analytics import Analytics, AsyncAnalytics
 from .credits import AsyncCredits, Credits
 from .approval_workflows import ApprovalWorkflows, AsyncApprovalWorkflows
 from .audio import AsyncAudio, Audio
+from .instagram import AsyncInstagram, Instagram
 from .automations import AsyncAutomations, Automations
 from .feature_requests import AsyncFeatureRequests, FeatureRequests
 from .folders import AsyncFolders, Folders
@@ -99,6 +100,8 @@ __all__ = [
     "AsyncLocations",
     "Audio",
     "AsyncAudio",
+    "Instagram",
+    "AsyncInstagram",
     "Pinterest",
     "AsyncPinterest",
     "Automations",
